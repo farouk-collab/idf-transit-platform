@@ -20,7 +20,12 @@ des retards par ML**, carte live et alertes voyageurs.
   desservis → `normal` / `ralenti` / `perturbe` / `interrompu`) et repère les arrêts non desservis à
   répétition. La détection se fait **uniquement à partir des passages**, sans lire les perturbations
   déclarées ; elle retrouve les accidents, colis suspects et interruptions en cours.
-- [ ] E4 dbt · E5 ML/MLflow · E6 FastAPI · E7 alertes Node.js ·
+- [x] **E4 — dbt** (orchestré par Dagster toutes les 15 min via dagster-dbt, 34 tests) :
+  staging → intermediate (chaque passage relié à la perturbation active et à la météo) → marts :
+  ponctualité par ligne/heure et par arrêt, **impact de chaque perturbation** comparé au fonctionnement
+  normal de la ligne, **synthèse par type** (travaux, grève, manifestation, accident…), **qualité de la
+  détection Flink** (rappel, délai, fausses alertes) ; jeu d'entraînement ML sans fuite du futur (testé).
+- [ ] E5 ML/MLflow · E6 FastAPI · E7 alertes Node.js ·
   E8 fronts React / Nuxt / Django · E9 BI · E10 Kubernetes / AWS / Nginx · E11 vitrine.
 
 ## Perturbations prises en compte
@@ -59,6 +64,15 @@ flowchart LR
 - **Exactement une fois en base** : offsets Kafka validés après l'écriture + insertions idempotentes.
 - **Ordre par ligne** : la clé Kafka est le code de ligne IDFM.
 - **Agrégat continu** TimescaleDB : ponctualité par ligne et par tranche de 5 minutes.
+
+## Premiers résultats (4 h simulées, ~98 000 passages, 30 perturbations)
+
+| Mesure | Valeur |
+|---|---|
+| Interruptions (accident, colis suspect) détectées par Flink | **3 / 3**, en **1,6 min** (médiane) |
+| Petits incidents à effet « retard » détectés | 2 / 14 (leur effet est souvent de quelques secondes) |
+| Fenêtres dégradées sans perturbation en cours (fausses alertes) | **2,5 %** |
+| Retard supplémentaire moyen : accident de personne / colis suspect / signalisation | +222 s / +182 s / +161 s |
 
 ## Démarrer
 

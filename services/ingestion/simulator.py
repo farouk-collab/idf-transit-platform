@@ -219,7 +219,7 @@ class Simulator:
         text = spec["text"].format(a=line.stops[a].name, b=line.stops[b].name, pct=round(ratio * 100))
         start = now_ms + start_in_s * 1000
         return Disruption(
-            disruption_id=f"SIM-{line.line_ref}-{self._dis_seq}",
+            disruption_id=f"SIM-{line.line_ref}-{now_ms}-{self._dis_seq}",
             line_ref=line.line_ref, category=category, planned=spec["planned"], effect=spec["effect"],
             severity=spec["severity"], message=f"{line.name} — {spec['label']} : {text}",
             stop_from=a, stop_to=b, announced_ms=now_ms, start_ms=start,
@@ -272,7 +272,8 @@ class Simulator:
                     self._trip_seq += 1
                     stops = line.stops if direction == 0 else tuple(reversed(line.stops))
                     self.trips.append(Trip(
-                        trip_id=f"{line.line_ref}-{direction}-{self._trip_seq}",
+                        # Unique même après un redémarrage : une seule course part d'un terminus à un instant donné.
+                        trip_id=f"{line.line_ref}-{direction}-{dep}",
                         line=line, direction=direction, start_ms=dep, stops=stops,
                     ))
 

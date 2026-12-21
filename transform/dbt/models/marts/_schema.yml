@@ -1,0 +1,58 @@
+version: 2
+
+models:
+  - name: fct_line_punctuality_hourly
+    description: Ponctualité par ligne et par heure (heure de Paris).
+    columns:
+      - name: line_ref
+        tests: [not_null]
+      - name: on_time_rate
+        description: Part des trains desservis avec moins de 3 min de retard.
+        tests:
+          - dbt_utils_between_0_1
+      - name: service_rate
+        tests:
+          - dbt_utils_between_0_1
+    tests:
+      - unique_combination:
+          columns: [line_ref, service_date, hour_paris]
+
+  - name: fct_stop_punctuality_daily
+    tests:
+      - unique_combination:
+          columns: [stop_id, line_ref, service_date]
+
+  - name: fct_disruption_impact
+    columns:
+      - name: disruption_id
+        tests: [unique, not_null]
+      - name: category
+        tests:
+          - accepted_values:
+              values: [travaux, greve, manifestation, evenement, accident_personne, colis_suspect,
+                       panne_materiel, signalisation, intemperies, incident_voyageur, malaise_voyageur,
+                       information]
+      - name: effect
+        tests:
+          - accepted_values:
+              values: [delay, interrupted, stations_closed, reduced_service]
+
+  - name: fct_category_impact
+    columns:
+      - name: category
+        tests: [unique, not_null]
+
+  - name: fct_disruption_detection
+    columns:
+      - name: disruption_id
+        tests: [unique, not_null]
+      - name: detection_delay_min
+        description: Minutes entre le début de la perturbation et la première fenêtre Flink dégradée.
+
+  - name: fct_detection_summary
+    columns:
+      - name: effect
+        tests: [unique]
+      - name: recall
+        tests:
+          - dbt_utils_between_0_1

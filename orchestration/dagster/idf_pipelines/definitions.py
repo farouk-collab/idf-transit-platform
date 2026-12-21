@@ -5,6 +5,7 @@ Dépendances :
               └─ ref_stops ─┘
     weather_hourly                (toutes les heures)
     passages_archive              (partition quotidienne : raw.passages → Parquet)
+    modèles dbt                   (toutes les 15 min : staging → marts → jeu ML, avec tests)
 """
 import io
 import json
@@ -32,6 +33,7 @@ from dagster import (
 )
 
 from . import gtfs, weather
+from .dbt_assets import dbt_resource, idf_dbt_models
 
 GTFS_URL = os.getenv("GTFS_URL", "https://eu.ftp.opendatasoft.com/stif/GTFS/IDFM-gtfs.zip")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
@@ -184,14 +186,18 @@ def _query(conn, sql: str):
 gtfs_job = define_asset_job("gtfs_quotidien", selection=[gtfs_zip, ref_lines, ref_stops, ref_timetable,
                                                           simulator_reference])
 weather_job = define_asset_job("meteo_horaire", selection=[weather_hourly])
+dbt_job = define_asset_job("dbt_transformations", selection=[idf_dbt_models])
 archive_job = define_asset_job("archive_quotidienne", selection=[passages_archive], partitions_def=daily)
 
 defs = Definitions(
-    assets=[gtfs_zip, ref_lines, ref_stops, ref_timetable, simulator_reference, weather_hourly, passages_archive],
-    jobs=[gtfs_job, weather_job, archive_job],
+    assets=[gtfs_zip, ref_lines, ref_stops, ref_timetable, simulator_reference, weather_hourly, passages_archive,
+            idf_dbt_models],
+    jobs=[gtfs_job, weather_job, archive_job, dbt_job],
+    resources={"dbt": dbt_resource},
     schedules=[
         ScheduleDefinition(job=gtfs_job, cron_schedule="30 4 * * *", execution_timezone="Europe/Paris"),
         ScheduleDefinition(job=weather_job, cron_schedule="5 * * * *", execution_timezone="Europe/Paris"),
         build_schedule_from_partitioned_job(archive_job, hour_of_day=2),
+        ScheduleDefinition(job=dbt_job, cron_schedule="*/15 * * * *", execution_timezone="Europe/Paris"),
     ],
 )

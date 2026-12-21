@@ -1,0 +1,12 @@
+idf_transit:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('PG_HOST', 'timescaledb') }}"
+      port: "{{ env_var('PG_PORT', '5432') | int }}"
+      user: "{{ env_var('PG_USER', 'transit') }}"
+      password: "{{ env_var('PG_PASSWORD', 'transit') }}"
+      dbname: "{{ env_var('PG_DB', 'transit') }}"
+      schema: analytics
+      threads: 4

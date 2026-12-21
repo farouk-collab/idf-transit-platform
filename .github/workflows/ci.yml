@@ -17,6 +17,20 @@ jobs:
       - run: ruff check .
       - run: pytest -q
 
+  dbt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install dbt-core==1.8.9 dbt-postgres==1.8.2
+      - name: Compile le projet dbt (sans base)
+        working-directory: transform/dbt
+        env:
+          DBT_PROFILES_DIR: .
+        run: dbt parse
+
   images:
     runs-on: ubuntu-latest
     needs: python

@@ -1,0 +1,13 @@
+version: 2
+
+models:
+  - name: ml_delay_training
+    description: >
+      Jeu d'entraînement du modèle de retard. Chaque variable est connue avant l'heure prévue
+      du passage (retard au passage précédent, perturbation en cours, météo, état Flink de la
+      ligne sur une fenêtre close au moins 1 min avant).
+    columns:
+      - name: event_id
+        tests: [unique, not_null]
+      - name: target_delay_s
+        tests: [not_null]

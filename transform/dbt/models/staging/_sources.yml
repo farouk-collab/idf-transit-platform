@@ -1,0 +1,21 @@
+version: 2
+
+sources:
+  - name: raw
+    description: Événements bruts écrits par les consommateurs Kafka et le job Flink.
+    tables:
+      - name: passages
+        description: Un passage (prévu ou réel) d'une course à un arrêt.
+      - name: disruption_events
+        description: Journal des changements d'état des perturbations (announced / open / closed).
+      - name: line_status
+        description: État des lignes calculé en continu par Flink (fenêtre 10 min, pas 1 min).
+      - name: stop_alerts
+        description: Arrêts non desservis à répétition détectés par Flink.
+      - name: weather_hourly
+        description: Météo horaire Open-Meteo par zone.
+  - name: ref
+    description: Référentiel GTFS IDFM chargé par Dagster.
+    tables:
+      - name: lines
+      - name: stops

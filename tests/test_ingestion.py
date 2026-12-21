@@ -175,3 +175,9 @@ def test_unplanned_causes_have_realistic_frequencies():
     sim = Simulator(seed=8, disruption_rate=0.02, planned_rate=0)
     cats = [e["category"] for e in run(sim, T0, 6 * 3600, step=30) if e["type"] == "disruption"]
     assert cats.count("incident_voyageur") > cats.count("accident_personne")
+
+
+def test_ids_stay_unique_across_simulator_restarts():
+    first = [e for e in run(Simulator(seed=1, disruption_rate=0.01), T0, 1800) if e["type"] == "passage"]
+    second = [e for e in run(Simulator(seed=2, disruption_rate=0.01), T0 + 2 * HOUR, 1800) if e["type"] == "passage"]
+    assert not {e["event_id"] for e in first} & {e["event_id"] for e in second}

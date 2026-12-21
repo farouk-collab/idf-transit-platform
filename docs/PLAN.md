@@ -71,7 +71,7 @@ flowchart LR
 - [x] **E1 — Ingestion temps réel** : producteur (PRIM ou simulateur) → Kafka → TimescaleDB, MongoDB.
 - [x] **E2 — Batch** : Dagster (GTFS statique, météo) + archive Parquet/HDFS.
 - [x] **E3 — Streaming** : job Flink de retards fenêtrés et détection d'incidents.
-- [ ] **E4 — dbt** : staging → marts (ponctualité par ligne/arrêt/heure), tests.
+- [x] **E4 — dbt** : staging → marts (ponctualité par ligne/arrêt/heure), tests.
 - [ ] **E5 — ML** : prédiction de retard, MLflow, évaluation honnête vs référence ; Airflow pour le réentraînement.
 - [ ] **E6 — API** : FastAPI REST + WebSocket, cache Redis, JWT.
 - [ ] **E7 — Alertes** : service Node.js/TypeScript, OAuth2, abonnements par ligne.

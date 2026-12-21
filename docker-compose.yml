@@ -131,7 +131,9 @@ services:
 
   # --- Orchestration batch : Dagster (GTFS IDFM, météo, archive du lac) ---
   dagster-webserver: &dagster
-    build: ./orchestration/dagster
+    build:
+      context: .
+      dockerfile: orchestration/dagster/Dockerfile
     container_name: idf-dagster
     ports:
       - "3001:3000"
@@ -139,6 +141,7 @@ services:
       PG_DSN: postgresql://transit:transit@timescaledb:5432/transit
       DATA_DIR: /data
       SQL_DIR: /sql
+      PG_HOST: timescaledb
     volumes:
       - lake-data:/data
       - dagster-home:/opt/dagster/home/storage
@@ -194,6 +197,19 @@ services:
         if curl -s http://flink-jobmanager:8081/jobs/overview | tr '}' '\n' | grep '"idf-line-status"' | grep -q RUNNING;
         then echo 'job déjà en cours'; exit 0; fi;
         /opt/flink/bin/sql-client.sh -f /opt/flink/sql/line_status.sql
+
+  # --- Transformation : dbt (à la demande : docker compose run --rm dbt build) ---
+  dbt:
+    build: ./transform/dbt
+    container_name: idf-dbt
+    profiles: ["transform"]
+    environment:
+      PG_HOST: timescaledb
+    volumes:
+      - ./transform/dbt:/dbt
+    depends_on:
+      timescaledb:
+        condition: service_healthy
 
 volumes:
   lake-data:
