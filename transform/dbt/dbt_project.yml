@@ -25,3 +25,10 @@ models:
     ml:
       +materialized: table
       +schema: ml
+    bi:
+      # Couche de restitution (Metabase, Power BI) : noms en français, une vue par besoin,
+      # lisible par le seul rôle bi_reader.
+      +materialized: view
+      +schema: bi
+      +grants:
+        select: ["bi_reader"]

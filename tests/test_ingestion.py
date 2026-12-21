@@ -181,3 +181,20 @@ def test_ids_stay_unique_across_simulator_restarts():
     first = [e for e in run(Simulator(seed=1, disruption_rate=0.01), T0, 1800) if e["type"] == "passage"]
     second = [e for e in run(Simulator(seed=2, disruption_rate=0.01), T0 + 2 * HOUR, 1800) if e["type"] == "passage"]
     assert not {e["event_id"] for e in first} & {e["event_id"] for e in second}
+
+
+def test_state_survives_restart():
+    import json
+
+    sim = Simulator(seed=4, disruption_rate=0, planned_rate=0)
+    sim.advance(T0)
+    dis, _ = sim.add_disruption(LINES[1].line_ref, "travaux", T0, start_in_s=3600)
+    run(sim, T0, 600)
+    state = json.loads(json.dumps(sim.export_state()))  # aller-retour JSON comme sur disque
+
+    restarted = Simulator(seed=5, disruption_rate=0, planned_rate=0)
+    clock = restarted.import_state(state)
+    assert clock == T0 + 600_000 and dis.disruption_id in restarted.disruptions
+    events = run(restarted, clock, 2 * 3600, step=30)
+    opened = [e for e in events if e["type"] == "disruption" and e["disruption_id"] == dis.disruption_id]
+    assert [e["status"] for e in opened][:1] == ["open"], "la perturbation annoncée s'ouvre après la reprise"

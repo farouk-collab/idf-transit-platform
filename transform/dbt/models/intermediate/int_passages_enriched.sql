@@ -1,7 +1,9 @@
 -- Chaque passage relié au contexte qui l'explique :
 --   * la perturbation active sur sa ligne à l'heure prévue (la plus grave si plusieurs) ;
 --   * la météo de l'heure.
--- C'est la base commune des marts et du jeu d'entraînement ML.
+-- C'est la base commune des marts et du jeu d'entraînement ML : matérialisée en table pour que
+-- chaque mart ne refasse pas la jointure (≈ 1 million de passages).
+{{ config(materialized='table', indexes=[{'columns': ['line_ref', 'scheduled_time']}, {'columns': ['trip_id', 'scheduled_time']}]) }}
 with passages as (
     select * from {{ ref('stg_passages') }}
 ),

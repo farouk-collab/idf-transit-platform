@@ -1,0 +1,13 @@
+{
+  "name": "IDF Transit",
+  "dataColors": ["#1D2433", "#E8590C", "#2E9D5B", "#E3A008", "#C92A2A", "#4263EB", "#868E96", "#63E6BE"],
+  "background": "#FFFFFF",
+  "foreground": "#1D2433",
+  "tableAccent": "#1D2433",
+  "good": "#2E9D5B",
+  "neutral": "#E3A008",
+  "bad": "#C92A2A",
+  "maximum": "#2E9D5B",
+  "center": "#E3A008",
+  "minimum": "#C92A2A"
+}

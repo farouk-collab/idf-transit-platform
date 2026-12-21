@@ -10,6 +10,7 @@ import json
 import os
 import signal
 import time
+from pathlib import Path
 
 from confluent_kafka import Producer
 
@@ -25,6 +26,9 @@ PRIM_POLL_S = int(os.getenv("PRIM_POLL_SECONDS", "60"))
 SIM_TICK_S = float(os.getenv("SIM_TICK_SECONDS", "1"))
 SIM_SPEED = float(os.getenv("SIM_SPEED", "1"))  # 10 = 10 s simulées par seconde réelle
 SIM_RAIN_MM = float(os.getenv("SIM_RAIN_MM", "0"))
+# État du simulateur (horloge + perturbations) : sans lui, un redémarrage ferait reculer le temps simulé
+# et laisserait « annoncées » pour toujours les perturbations qui n'avaient pas encore commencé.
+STATE_PATH = Path(os.getenv("SIM_STATE_PATH", "/state/simulator.json"))
 
 _running = True
 
@@ -52,17 +56,38 @@ def publish(producer: Producer, events: list[dict]) -> None:
 def run_simulator(producer: Producer) -> None:
     sim = Simulator(rain_mm=SIM_RAIN_MM)
     sim_ms = int(time.time() * 1000)
+    if STATE_PATH.exists():
+        try:
+            saved = sim.import_state(json.loads(STATE_PATH.read_text(encoding="utf-8")))
+            sim_ms = max(sim_ms, saved)  # le temps simulé ne recule jamais
+            print(f"[producer] état restauré : {len(sim.disruptions)} perturbation(s) en cours ou annoncée(s)", flush=True)
+        except Exception as e:  # noqa: BLE001 — état illisible : on repart de zéro
+            print(f"[producer] état ignoré ({e})", flush=True)
     total = 0
+    ticks = 0
     print(f"[producer] mode simulateur (vitesse x{SIM_SPEED}, pluie {SIM_RAIN_MM} mm)", flush=True)
     while _running:
         sim_ms += int(SIM_TICK_S * SIM_SPEED * 1000)
         events = sim.advance(sim_ms)
         publish(producer, events)
         total += len(events)
+        ticks += 1
+        if ticks % 10 == 0:
+            save_state(sim)
         if events:
             n_dis = sum(e["type"] == "disruption" for e in events)
             print(f"[producer] {total} événements (+{len(events)}, dont {n_dis} perturbations)", flush=True)
         time.sleep(SIM_TICK_S)
+
+
+def save_state(sim: Simulator) -> None:
+    try:
+        STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(sim.export_state()), encoding="utf-8")
+        tmp.replace(STATE_PATH)  # écriture atomique
+    except OSError as e:
+        print(f"[producer] état non sauvegardé ({e})", flush=True)
 
 
 def run_prim(producer: Producer) -> None:

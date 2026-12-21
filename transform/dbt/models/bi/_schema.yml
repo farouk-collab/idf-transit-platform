@@ -1,0 +1,24 @@
+version: 2
+
+models:
+  - name: dim_ligne
+    description: Dimension ligne pour Metabase et Power BI.
+    columns:
+      - name: code_ligne
+        tests: [unique, not_null]
+  - name: fait_ponctualite_horaire
+    description: Ponctualité par ligne, jour et heure (grain du modèle en étoile Power BI).
+    tests:
+      - unique_combination:
+          columns: [code_ligne, jour, heure]
+  - name: fait_perturbation
+    description: Une ligne par perturbation, avec son impact mesuré et sa détection par Flink.
+    columns:
+      - name: id_perturbation
+        tests: [unique, not_null]
+  - name: synthese_type_perturbation
+  - name: qualite_detection
+  - name: etat_lignes_actuel
+    columns:
+      - name: code_ligne
+        tests: [unique]

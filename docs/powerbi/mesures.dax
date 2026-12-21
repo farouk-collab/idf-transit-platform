@@ -1,0 +1,40 @@
+// Mesures DAX — modèle IDF Transit (tables du schéma bi).
+
+Passages = SUM ( fait_ponctualite_horaire[passages] )
+
+Ponctualité % =
+DIVIDE (
+    SUMX ( fait_ponctualite_horaire, fait_ponctualite_horaire[taux_ponctualite] * fait_ponctualite_horaire[passages] ),
+    [Passages]
+)
+
+Retard moyen (s) =
+DIVIDE (
+    SUMX ( fait_ponctualite_horaire, fait_ponctualite_horaire[retard_moyen_s] * fait_ponctualite_horaire[passages] ),
+    [Passages]
+)
+
+Arrêts non desservis = SUM ( fait_ponctualite_horaire[arrets_non_desservis] )
+
+Taux de service assuré % =
+DIVIDE ( [Passages] - [Arrêts non desservis], [Passages] )
+
+Perturbations = DISTINCTCOUNT ( fait_perturbation[id_perturbation] )
+
+Perturbations en cours =
+CALCULATE ( [Perturbations], fait_perturbation[terminee] = FALSE () )
+
+Retard supplémentaire moyen (s) = AVERAGE ( fait_perturbation[retard_supplementaire_s] )
+
+Taux de détection Flink % =
+DIVIDE (
+    CALCULATE ( [Perturbations], fait_perturbation[detectee_par_flink] = TRUE () ),
+    CALCULATE ( [Perturbations], NOT ISBLANK ( fait_perturbation[detectee_par_flink] ) )
+)
+
+Lignes dégradées =
+CALCULATE ( COUNTROWS ( etat_lignes_actuel ), etat_lignes_actuel[etat] IN { "perturbe", "interrompu" } )
+
+// Comparaison heures de pointe / heures creuses
+Ponctualité pointe % = CALCULATE ( [Ponctualité %], fait_ponctualite_horaire[heure_de_pointe] = TRUE () )
+Ponctualité creuse % = CALCULATE ( [Ponctualité %], fait_ponctualite_horaire[heure_de_pointe] = FALSE () )

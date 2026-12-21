@@ -50,7 +50,12 @@ des retards par ML**, carte live et alertes voyageurs.
     GitHub, choix des lignes et des types d'alertes, alertes en direct ;
   - **back-office Django** : référentiel GTFS, journal des perturbations filtrable, **annonces planifiées**
     (travaux, grève, manifestation…) publiées en un clic vers le réseau.
-- [ ] E9 BI · E10 Kubernetes / AWS / Nginx · E11 vitrine.
+- [x] **E9 — BI** : couche dbt `bi` (vues en français, modèle en étoile) lisible par le seul rôle
+  PostgreSQL **`bi_reader`** ; **Metabase** provisionné par script (« BI as code » : source de données,
+  10 questions SQL, tableau de bord « Réseau IDF — perturbations et ponctualité » recréés à l'identique) ;
+  export **Power BI** quotidien par Dagster (CSV UTF-8 « ; » et Parquet) avec mesures DAX, thème et guide
+  de connexion directe ([docs/powerbi](docs/powerbi/README.md)).
+- [ ] E10 Kubernetes / AWS / Nginx · E11 vitrine.
 
 ## Perturbations prises en compte
 
@@ -125,6 +130,7 @@ docker exec idf-timescaledb psql -U transit -d transit \
   -c "SELECT line_name, count(*), avg(delay_s) FROM raw.passages GROUP BY 1;"
 ```
 
+Metabase : http://127.0.0.1:3002 (compte admin créé au 1er démarrage, mot de passe dans `.env`) ·
 Console : http://127.0.0.1:8030 · App voyageur : http://127.0.0.1:8040 ·
 Back-office : http://127.0.0.1:8050 (admin / admin, local) · API : http://127.0.0.1:8010/docs · Alertes : http://127.0.0.1:8020 · MLflow : http://localhost:5501 · Airflow : http://localhost:8093 (admin / admin, local) ·
 Flink : http://localhost:8091 · Dagster : http://localhost:3001 (jobs `gtfs_quotidien`, `meteo_horaire`, `archive_quotidienne`) ·

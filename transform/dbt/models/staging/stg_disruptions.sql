@@ -1,3 +1,6 @@
+-- Matérialisé en table (petite) et indexé : il est joint à chaque passage dans l'intermédiaire.
+{{ config(materialized='table', indexes=[{'columns': ['line_ref', 'started_at']}, {'columns': ['disruption_id'], 'unique': True}]) }}
+
 -- Une ligne par perturbation : son dernier état connu et ses dates effectives.
 with events as (
     select * from {{ source('raw', 'disruption_events') }}
@@ -7,6 +10,11 @@ latest as (
     select distinct on (disruption_id) *
     from events
     order by disruption_id, event_time desc
+),
+
+clock as (
+    -- Horloge des données (le simulateur peut être en avance sur l'heure réelle).
+    select max(event_time) as now_data from {{ source('raw', 'passages') }}
 ),
 
 milestones as (
@@ -35,7 +43,10 @@ select
     m.announced_at,
     coalesce(m.opened_at, l.start_time)                          as started_at,
     coalesce(m.closed_at, l.end_time)                            as ended_at,
-    m.closed_at is not null                                      as is_closed,
+    -- Close si l'événement « closed » a été reçu, ou si sa fin prévue est dépassée sans nouvelles
+    -- (source arrêtée entre-temps) : une perturbation ne reste pas « en cours » indéfiniment.
+    m.closed_at is not null or coalesce(l.end_time, 'infinity') < c.now_data
+                                                                 as is_closed,
     extract(epoch from coalesce(m.closed_at, l.end_time) - coalesce(m.opened_at, l.start_time)) / 60.0
                                                                  as duration_min,
     case when m.announced_at is not null
@@ -43,3 +54,4 @@ select
                                                                  as announce_lead_min
 from latest l
 join milestones m using (disruption_id)
+cross join clock c

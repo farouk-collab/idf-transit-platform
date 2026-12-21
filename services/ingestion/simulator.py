@@ -15,7 +15,7 @@ Les perturbations **prévues** (travaux, grève, manifestation, événement) son
 Tous les horodatages sont en millisecondes depuis l'epoch (UTC).
 """
 import random
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from reference import LINES, LINES_BY_REF, Line
 
@@ -156,6 +156,19 @@ class Simulator:
         self._spawn_trips(now_ms)
         events += self._move_trips(now_ms)
         return events
+
+    # --- Reprise après redémarrage ------------------------------------------------------------------
+    def export_state(self) -> dict:
+        """Horloge simulée et perturbations en cours / annoncées (les courses, elles, se recréent)."""
+        return {"sim_ms": self._last_ms, "disruptions": [asdict(d) for d in self.disruptions.values()]}
+
+    def import_state(self, state: dict) -> int:
+        """Restaure les perturbations encore valables ; renvoie l'horloge simulée sauvegardée."""
+        for raw in state.get("disruptions", []):
+            if raw["line_ref"] in LINES_BY_REF:  # ligne toujours présente dans le référentiel
+                d = Disruption(**raw)
+                self.disruptions[d.disruption_id] = d
+        return int(state.get("sim_ms") or 0)
 
     def add_disruption(self, line_ref: str, category: str, now_ms: int, start_in_s: int = 0,
                        stop_from: int | None = None, stop_to: int | None = None) -> tuple[Disruption, dict]:

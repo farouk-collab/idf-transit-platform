@@ -177,6 +177,27 @@ def passages_archive(context: AssetExecutionContext) -> MaterializeResult:
     return MaterializeResult(metadata={"passages": len(df), "fichier": str(out)})
 
 
+# --- Export Power BI ---------------------------------------------------------------------------------
+POWERBI_TABLES = ["dim_ligne", "fait_ponctualite_horaire", "fait_perturbation", "synthese_type_perturbation",
+                  "qualite_detection", "etat_lignes_actuel"]
+
+
+@asset(group_name="bi", deps=[idf_dbt_models],
+       description="Modèle en étoile du schéma bi exporté en CSV (UTF-8, séparateur ;) et Parquet pour Power BI.")
+def powerbi_export() -> MaterializeResult:
+    out = DATA_DIR / "exports" / "powerbi"
+    out.mkdir(parents=True, exist_ok=True)
+    counts = {}
+    with pg() as conn:
+        for table in POWERBI_TABLES:
+            df = pd.read_sql(f"SELECT * FROM bi.{table}", conn)
+            # Excel / Power BI (Windows) lisent correctement l'UTF-8 avec BOM et le « ; » français.
+            df.to_csv(out / f"{table}.csv", index=False, sep=";", encoding="utf-8-sig", decimal=",")
+            pq.write_table(pa.Table.from_pandas(df, preserve_index=False), out / f"{table}.parquet")
+            counts[table] = len(df)
+    return MaterializeResult(metadata={"dossier": str(out), "lignes": MetadataValue.json(counts)})
+
+
 def _query(conn, sql: str):
     with conn.cursor() as cur:
         cur.execute(sql)
@@ -187,17 +208,19 @@ gtfs_job = define_asset_job("gtfs_quotidien", selection=[gtfs_zip, ref_lines, re
                                                           simulator_reference])
 weather_job = define_asset_job("meteo_horaire", selection=[weather_hourly])
 dbt_job = define_asset_job("dbt_transformations", selection=[idf_dbt_models])
+powerbi_job = define_asset_job("export_powerbi", selection=[powerbi_export])
 archive_job = define_asset_job("archive_quotidienne", selection=[passages_archive], partitions_def=daily)
 
 defs = Definitions(
     assets=[gtfs_zip, ref_lines, ref_stops, ref_timetable, simulator_reference, weather_hourly, passages_archive,
-            idf_dbt_models],
-    jobs=[gtfs_job, weather_job, archive_job, dbt_job],
+            idf_dbt_models, powerbi_export],
+    jobs=[gtfs_job, weather_job, archive_job, dbt_job, powerbi_job],
     resources={"dbt": dbt_resource},
     schedules=[
         ScheduleDefinition(job=gtfs_job, cron_schedule="30 4 * * *", execution_timezone="Europe/Paris"),
         ScheduleDefinition(job=weather_job, cron_schedule="5 * * * *", execution_timezone="Europe/Paris"),
         build_schedule_from_partitioned_job(archive_job, hour_of_day=2),
         ScheduleDefinition(job=dbt_job, cron_schedule="*/15 * * * *", execution_timezone="Europe/Paris"),
+        ScheduleDefinition(job=powerbi_job, cron_schedule="30 6 * * *", execution_timezone="Europe/Paris"),
     ],
 )
