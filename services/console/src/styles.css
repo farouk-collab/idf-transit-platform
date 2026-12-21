@@ -25,3 +25,5 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; } th, td { text
 .declare button { background: #1d2433; color: #fff; cursor: pointer; } .declare label { display: flex; justify-content: space-between; align-items: center; font-size: 13px; gap: 8px; }
 .error { color: #c92a2a; } .ok { color: #2e9d5b; } .banner { margin: 8px 12px; }
 @media (max-width: 1000px) { main, footer { grid-template-columns: 1fr; } }
+
+.credit { margin: 0; padding: 0 12px 10px; font-size: 11px; color: #94a3b8; text-align: right; }

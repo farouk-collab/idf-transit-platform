@@ -1,5 +1,6 @@
 {
   "name": "idf-alerts",
+  "author": "Ayinde Farouk SALAMI",
   "version": "1.0.0",
   "description": "Service d'alertes voyageurs : abonnements par ligne, OAuth2 GitHub, diffusion WebSocket",
   "private": true,

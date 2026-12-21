@@ -108,10 +108,12 @@ const nameOf = (ref: string) => { const l = lines.value.find((x) => x.line_ref =
         <p v-if="error" class="error">{{ error }}</p>
       </section>
     </main>
+    <p class="credit">Ayinde Farouk SALAMI</p>
   </div>
 </template>
 
 <style>
+.credit { margin: 18px 0 8px; font-size: 11px; color: #94a3b8; text-align: center; }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f4f5f7; color: #1d2433; }
 .page { max-width: 640px; margin: 0 auto; padding-bottom: 40px; }

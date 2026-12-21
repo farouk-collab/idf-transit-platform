@@ -228,8 +228,12 @@ services:
     profiles: ["transform"]
     environment:
       PG_HOST: timescaledb
+      # Le code est monté depuis l'hôte ; journaux et artefacts vont dans /tmp pour que
+      # l'utilisateur non-root du conteneur n'ait pas besoin d'écrire dans le montage.
+      DBT_LOG_PATH: /tmp/dbt-logs
+      DBT_TARGET_PATH: /tmp/dbt-target
     volumes:
-      - ./transform/dbt:/dbt
+      - ./transform/dbt:/dbt:ro
     depends_on:
       timescaledb:
         condition: service_healthy

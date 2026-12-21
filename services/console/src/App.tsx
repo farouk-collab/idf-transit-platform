@@ -68,6 +68,7 @@ export default function App() {
         <Analytics impact={impact} detection={detection} punctuality={punct} lineName={selectedLine ? lineLabel(selectedLine) : null} />
         <DeclareForm lines={lines} />
       </footer>
+      <p className="credit">IDF Transit Platform · Ayinde Farouk SALAMI</p>
     </div>
   );
 }

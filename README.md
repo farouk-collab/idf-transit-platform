@@ -7,6 +7,11 @@ des retards par ML**, carte live et alertes voyageurs.
 > Projet de démonstration Data Engineering / MLOps / DevOps. Le plan complet, avec la
 > couverture de chaque compétence, est dans [docs/PLAN.md](docs/PLAN.md).
 
+![Console d'exploitation](docs/demo/console.jpg)
+
+🎬 [Vidéo de démonstration (1 min 23)](docs/demo/demo.mp4) — console en direct, alerte voyageur reçue en temps réel,
+back-office, API, job Flink.
+
 ## État d'avancement
 
 - [x] **E0 — Socle** : docker compose, CI GitHub Actions (ruff, pytest, build des images).
@@ -66,7 +71,7 @@ des retards par ML**, carte live et alertes voyageurs.
     livraison des images sur GHCR à chaque tag, analysées par Trivy ([docs/deploiement-aws.md](docs/deploiement-aws.md)) ;
   - **audit de sécurité** Nmap + capture réseau, 8 constats et leurs corrections ([docs/securite/audit.md](docs/securite/audit.md)) ;
   - pile **modulaire** (profils Compose) et limites mémoire : le socle tient en ~3 Go.
-- [ ] E11 vitrine.
+- [x] **E11 — Vitrine** : README, [vidéo de démonstration](docs/demo/demo.mp4) (1 min 23, script Playwright reproductible), ajout au CV et au portfolio.
 
 ## Perturbations prises en compte
 
@@ -145,9 +150,20 @@ Réseau simulé sur les **46 lignes réelles** (métro, RER, train, tram, VAL), 
 Pour une grève, des travaux ou une manifestation, l'effet se mesure en trains ou en arrêts
 supprimés, pas en retard : c'est voulu.
 
-**Détection automatique par Flink** (premier essai, 4 h simulées) : interruptions repérées
-**3 / 3** en **1,6 min** (médiane), **2,5 %** de fausses alertes ; les petits incidents
-(quelques secondes d'effet) passent souvent inaperçus (2 / 14).
+**Détection automatique par Flink** (sur tout l'échantillon, 221 perturbations évaluées) :
+
+| Effet attendu | Détectées | Délai médian |
+|---|---|---|
+| Trafic interrompu (accident, colis suspect, travaux) | **22 / 30 (73 %)** | **0,9 min** |
+| Stations fermées (manifestation) | 3 / 3 | 1,6 min |
+| Service réduit (grève) | 1 / 1 | 164 min |
+| Retards seuls (incidents, pannes…) | 25 / 187 (13 %) | 24 min |
+
+**Limite assumée** : 38 % des fenêtres signalées « dégradées » ne correspondent à aucune
+perturbation déclarée. Le seuil (part de trains à plus de 3 min) est trop sensible aux
+fluctuations normales ; c'est la prochaine amélioration (seuil par ligne et par heure).
+Le premier essai sur 4 h (3 / 3 interruptions, 2,5 % de fausses alertes) était trop petit
+pour être représentatif.
 
 ### Modèle de retard : résultat honnête
 
@@ -217,3 +233,7 @@ La CI GitHub Actions lance tout cela, plus la validation Kubernetes (kubeconform
 
 **Limite connue** : l'adaptateur PRIM est testé sur des réponses d'exemple ; il n'a pas encore été
 branché sur l'API réelle (il faut un jeton PRIM gratuit). Le projet tourne par défaut sur le simulateur.
+
+---
+
+<sub>Conçu et développé par Ayinde Farouk SALAMI · [github.com/farouk-collab](https://github.com/farouk-collab)</sub>

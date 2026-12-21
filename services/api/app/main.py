@@ -64,6 +64,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="IDF Transit API", version="1.0.0", lifespan=lifespan,
+              contact={"name": "Ayinde Farouk SALAMI", "url": "https://github.com/farouk-collab"},
               description="Données temps réel des transports d'Île-de-France : état des lignes, perturbations "
                           "(travaux, grèves, manifestations, accidents…), ponctualité et prédiction de retard.")
 app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins),
