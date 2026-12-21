@@ -1,0 +1,4 @@
+# Les scripts exécutés dans les conteneurs Linux doivent rester en LF.
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.sql text eol=lf
