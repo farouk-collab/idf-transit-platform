@@ -58,7 +58,8 @@ class Repository:
             LEFT JOIN LATERAL (
                 SELECT * FROM raw.line_status st WHERE st.line_ref = l.line_ref ORDER BY window_end DESC LIMIT 1
             ) s ON true
-            WHERE l.short_name <> 'TER' AND (%(mode)s::text IS NULL OR l.mode = %(mode)s)
+            -- Sans filtre : le réseau suivi en direct (pas les ~1 900 lignes de bus, servies via /journeys)
+            WHERE l.short_name <> 'TER' AND (%(mode)s::text IS NULL AND l.mode <> 'bus' OR l.mode = %(mode)s)
             ORDER BY l.mode, l.short_name
         """, {"mode": mode})
 
@@ -68,6 +69,7 @@ class Repository:
             SELECT CASE mode WHEN 'metro' THEN 'Métro ' || short_name
                              WHEN 'rail' THEN (CASE WHEN short_name IN ('A','B','C','D','E') THEN 'RER ' ELSE 'Train ' END)
                                               || short_name
+                             WHEN 'bus' THEN 'Bus ' || short_name
                              ELSE CASE WHEN upper(short_name) LIKE '%%VAL' THEN short_name ELSE 'Tram ' || short_name END
                    END AS name
             FROM ref.lines WHERE line_ref = %(l)s LIMIT 1
@@ -203,6 +205,50 @@ class Repository:
                                                  "destination": None})
                 leg.pop("service_date", None)
         return options
+
+    async def station_point(self, name: str) -> tuple[float, float] | None:
+        rows = await self._fetch("""
+            SELECT avg(lat) AS lat, avg(lon) AS lon FROM ref.stops
+            WHERE name = %(n)s AND location_type = 0 AND lat IS NOT NULL
+        """, {"n": name})
+        return (float(rows[0]["lat"]), float(rows[0]["lon"])) if rows and rows[0]["lat"] is not None else None
+
+    async def reliability(self, line_refs: list[str], hour: int) -> dict[str, dict]:
+        """Fiabilité historique d'une ligne à une heure donnée (dbt) et son état en direct (Flink)."""
+        if not line_refs:
+            return {}
+        rows = await self._fetch("""
+            WITH hist AS (
+                SELECT line_ref,
+                       sum(passages)                                          AS passages,
+                       sum(on_time_rate * passages) / nullif(sum(passages), 0) AS on_time_rate,
+                       sum(service_rate * passages) / nullif(sum(passages), 0) AS service_rate,
+                       sum(avg_delay_s * passages) / nullif(sum(passages), 0)  AS avg_delay_s
+                FROM marts.fct_line_punctuality_hourly
+                WHERE line_ref = ANY(%(l)s) AND hour_paris = %(h)s
+                GROUP BY line_ref
+            ),
+            live AS (
+                SELECT DISTINCT ON (line_ref) line_ref, state, reason
+                FROM raw.line_status WHERE line_ref = ANY(%(l)s)
+                ORDER BY line_ref, window_end DESC
+            ),
+            incidents AS (
+                SELECT line_ref, count(*) AS open_disruptions,
+                       string_agg(DISTINCT category, ',') AS categories
+                FROM staging.stg_disruptions
+                WHERE line_ref = ANY(%(l)s) AND last_status IN ('open', 'announced')
+                  AND (ended_at IS NULL OR ended_at > now())
+                GROUP BY line_ref
+            )
+            SELECT l.line_ref, h.passages, h.on_time_rate, h.service_rate, h.avg_delay_s,
+                   v.state, v.reason, i.open_disruptions, i.categories
+            FROM unnest(%(l)s::text[]) AS l(line_ref)
+            LEFT JOIN hist h USING (line_ref)
+            LEFT JOIN live v USING (line_ref)
+            LEFT JOIN incidents i USING (line_ref)
+        """, {"l": list(set(line_refs)), "h": hour})
+        return {r["line_ref"]: r for r in rows}
 
     async def search_stops(self, q: str, limit: int) -> list[dict]:
         return await self._fetch("""

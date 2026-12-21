@@ -9,9 +9,12 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
+import httpx
 import redis.asyncio as redis
 from aiokafka import AIOKafkaProducer
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
@@ -20,14 +23,17 @@ from fastapi.security import OAuth2PasswordRequestForm
 from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel, Field
 
+from app import modes
 from app.cache import Cache
 from app.config import settings
 from app.live import LiveHub, kafka_to_hub
 from app.ml import ModelHolder
+from app.reliability import leg_reliability, option_reliability
 from app.repository import Repository
 from app.security import create_token, hash_password, require_role, verify_password
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+PARIS = ZoneInfo("Europe/Paris")
 log = logging.getLogger("api")
 
 CATEGORIES = Literal["travaux", "greve", "manifestation", "evenement", "accident_personne", "colis_suspect",
@@ -153,20 +159,47 @@ async def departures(stop_id: str, limit: int = Query(10, le=50), r: Repository 
 # --- Perturbations -----------------------------------------------------------------------------------
 @app.get("/journeys", tags=["réseau"])
 async def journeys(origin: str = Query(..., min_length=2, alias="from"), destination: str = Query(..., min_length=2, alias="to"),
+                   sort: Literal["rapide", "fiable"] = "rapide",
                    r: Repository = Depends(repo), c: Cache = Depends(cache)):
     """Itinéraires entre deux stations (noms exacts, voir /stops) sur les horaires GTFS du jour :
-    trajets directs puis avec une correspondance, triés par heure d'arrivée."""
+    trajets directs puis avec une correspondance (métro, RER, train, tram, bus). Chaque tronçon porte
+    sa fiabilité historique à cette heure (dbt) et l'état en direct de sa ligne (Flink) ;
+    `sort=fiable` classe par fiabilité actuelle plutôt que par heure d'arrivée."""
     if origin.strip().lower() == destination.strip().lower():
         raise HTTPException(status_code=422, detail="départ et arrivée identiques")
     options = await c.get_or_set(Cache.key("journeys", {"o": origin, "d": destination}),
-                                 lambda: r.journeys(origin, destination), ttl_s=60)
+                                 lambda: r.journeys(origin, destination, limit=5), ttl_s=60)
+    refs = [leg["line_ref"] for o in options for leg in o["legs"] if leg.get("line_ref")]
+    hour = (options[0]["legs"][0]["departure_s"] // 3600) % 24 if options else 0
+    rel = await r.reliability(refs, hour) if refs else {}
     for option in options:
         legs = option["legs"]
+        for leg in legs:
+            leg["reliability"] = leg_reliability(rel.get(leg.get("line_ref")))
         option["departure_s"] = legs[0]["departure_s"]
         option["arrival_s"] = legs[-1]["arrival_s"]
         option["duration_min"] = round((option["arrival_s"] - option["departure_s"]) / 60)
         option["transfers"] = len(legs) - 1
+        option["reliability"] = option_reliability(legs)
+    if sort == "fiable":
+        options.sort(key=lambda o: (-(o["reliability"]["live_score"] or 0), o["arrival_s"]))
     return options
+
+
+@app.get("/journeys/other", tags=["réseau"])
+async def journeys_other(origin: str = Query(..., min_length=2, alias="from"),
+                         destination: str = Query(..., min_length=2, alias="to"),
+                         r: Repository = Depends(repo), c: Cache = Depends(cache)):
+    """Le même trajet à pied, à vélo et en voiture (routeur OSRM d'OpenStreetMap ; estimation sinon)."""
+    a, b = await r.station_point(origin), await r.station_point(destination)
+    if not a or not b:
+        raise HTTPException(status_code=404, detail="station inconnue")
+    hour = datetime.now(PARIS).hour
+
+    async def compute():
+        async with httpx.AsyncClient(headers={"User-Agent": "idf-transit-platform/1.0 (demo project)"}) as client:
+            return [await modes.route(client, m, a, b, hour) for m in ("foot", "bike", "car")]
+    return await c.get_or_set(Cache.key("other", {"o": origin, "d": destination, "h": hour}), compute, ttl_s=3600)
 
 
 @app.get("/disruptions", tags=["perturbations"])

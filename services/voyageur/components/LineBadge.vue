@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { roundelShape, textOn } from "~/utils/lines";
 
-const props = defineProps<{ mode: "metro" | "rail" | "tram" | null; label: string | null; color: string | null; size?: number }>();
+const props = defineProps<{ mode: "metro" | "rail" | "tram" | "bus" | null; label: string | null; color: string | null; size?: number }>();
 const style = computed(() => {
   const size = props.size ?? 30;
   return {
@@ -23,4 +23,5 @@ const style = computed(() => {
 .circle { border-radius: 999px; padding: 0; }
 .square { border-radius: 7px; }
 .pill { border-radius: 999px; }
+.bus { border-radius: 4px; padding: 0 5px; }
 </style>

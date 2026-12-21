@@ -1,6 +1,6 @@
 /** Fonctions pures (testées) : noms de lignes, regroupement, présentation des alertes. */
 export interface Line {
-  line_ref: string; short_name: string; mode: "metro" | "rail" | "tram"; color: string | null;
+  line_ref: string; short_name: string; mode: "metro" | "rail" | "tram" | "bus"; color: string | null;
   state?: string | null; reason?: string | null; avg_delay_s?: number | null;
 }
 export interface Alert {
@@ -12,11 +12,12 @@ export interface Alert {
 export function lineLabel(l: Pick<Line, "mode" | "short_name">): string {
   if (l.mode === "metro") return `Métro ${l.short_name}`;
   if (l.mode === "rail") return ["A", "B", "C", "D", "E"].includes(l.short_name) ? `RER ${l.short_name}` : `Train ${l.short_name}`;
+  if (l.mode === "bus") return `Bus ${l.short_name}`;
   return l.short_name.toUpperCase().endsWith("VAL") ? l.short_name : `Tram ${l.short_name}`;
 }
 
-const MODE_ORDER = { metro: 0, rail: 1, tram: 2 } as const;
-export const MODE_LABEL = { metro: "Métro", rail: "RER et Transilien", tram: "Tramway" } as const;
+const MODE_ORDER = { metro: 0, rail: 1, tram: 2, bus: 3 } as const;
+export const MODE_LABEL = { metro: "Métro", rail: "RER et Transilien", tram: "Tramway", bus: "Bus" } as const;
 
 export function groupByMode(lines: Line[]): [keyof typeof MODE_LABEL, Line[]][] {
   const groups = new Map<keyof typeof MODE_LABEL, Line[]>();
@@ -61,8 +62,15 @@ export const STATE_LABEL: Record<LineState, string> = {
 export const STATE_RANK: Record<LineState, number> = { interrompu: 0, perturbe: 1, ralenti: 2, normal: 3 };
 
 /** Forme de la pastille : rond pour le métro, carré arrondi pour RER/train, pilule pour le tram. */
-export function roundelShape(mode: Line["mode"]): "circle" | "square" | "pill" {
-  return mode === "metro" ? "circle" : mode === "rail" ? "square" : "pill";
+export function roundelShape(mode: Line["mode"]): "circle" | "square" | "pill" | "bus" {
+  return mode === "metro" ? "circle" : mode === "rail" ? "square" : mode === "bus" ? "bus" : "pill";
+}
+
+/** Fiabilité (0–1) → libellé et ton (vert / orange / rouge) ; null = pas d'historique (bus). */
+export function reliabilityTone(score: number | null | undefined): { label: string; tone: "good" | "fair" | "poor" | "unknown" } {
+  if (score === null || score === undefined) return { label: "Fiabilité inconnue", tone: "unknown" };
+  const pct = Math.round(score * 100);
+  return { label: `Fiable à ${pct} %`, tone: score >= 0.9 ? "good" : score >= 0.75 ? "fair" : "poor" };
 }
 
 /** Couleur de texte lisible (sombre ou blanc) sur la couleur officielle de la ligne. */

@@ -1,8 +1,9 @@
 """Lecture du GTFS statique d'IDFM (fonctions pures, testées sur un mini-GTFS).
 
-On ne garde que le réseau « structurant » (tram, métro, train/RER : route_type 0, 1, 2) et,
-pour les horaires, une seule date de service : le fichier stop_times complet dépasse le Go,
-il est donc lu par morceaux et filtré sur les courses circulant ce jour-là.
+On garde le réseau « structurant » (tram, métro, train/RER : route_type 0, 1, 2) et les bus
+(route_type 3, pour les itinéraires et les départs ; le simulateur et le suivi Flink restent sur le
+réseau structurant). Pour les horaires, une seule date de service : le fichier stop_times complet
+dépasse le Go, il est donc lu par morceaux, filtré sur les courses du jour et écrit morceau par morceau.
 """
 import io
 import zipfile
@@ -11,6 +12,7 @@ from datetime import date
 import pandas as pd
 
 STRUCTURING_ROUTE_TYPES = {0: "tram", 1: "metro", 2: "rail"}
+ROUTE_TYPES = {**STRUCTURING_ROUTE_TYPES, 3: "bus"}
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
@@ -19,15 +21,15 @@ def read(zf: zipfile.ZipFile, name: str, **kw) -> pd.DataFrame:
         return pd.read_csv(f, dtype=str, keep_default_na=False, **kw)
 
 
-def lines(zf: zipfile.ZipFile) -> pd.DataFrame:
+def lines(zf: zipfile.ZipFile, route_types: dict[int, str] = ROUTE_TYPES) -> pd.DataFrame:
     routes = read(zf, "routes.txt")
-    routes = routes[routes["route_type"].astype(int).isin(STRUCTURING_ROUTE_TYPES)]
+    routes = routes[routes["route_type"].astype(int).isin(route_types)]
     out = pd.DataFrame({
         "route_id": routes["route_id"],
         "line_ref": routes["route_id"].str.split(":").str[-1],  # "IDFM:C01742" → "C01742"
         "short_name": routes["route_short_name"],
         "long_name": routes["route_long_name"],
-        "mode": routes["route_type"].astype(int).map(STRUCTURING_ROUTE_TYPES),
+        "mode": routes["route_type"].astype(int).map(route_types),
         "color": routes.get("route_color", ""),
     })
     return out.reset_index(drop=True)
@@ -68,33 +70,44 @@ def _to_seconds(hms: pd.Series) -> pd.Series:
     return parts[0] * 3600 + parts[1] * 60 + parts[2]
 
 
-def timetable(zf: zipfile.ZipFile, day: date, route_ids: set[str], chunksize: int = 500_000) -> pd.DataFrame:
+TIMETABLE_COLUMNS = ["service_date", "route_id", "trip_id", "direction_id", "headsign",
+                     "stop_id", "stop_sequence", "arrival_s", "departure_s"]
+
+
+def timetable_chunks(zf: zipfile.ZipFile, day: date, route_ids: set[str], chunksize: int = 500_000):
+    """Horaires du jour, morceau par morceau (mémoire bornée même avec les bus)."""
     trips = read(zf, "trips.txt")
     trips = trips[trips["route_id"].isin(route_ids) & trips["service_id"].isin(active_services(zf, day))]
+    trips = trips[["trip_id", "route_id", "direction_id", "trip_headsign"]]
     keep = set(trips["trip_id"])
-    parts = []
     with zf.open("stop_times.txt") as f:
         for chunk in pd.read_csv(io.TextIOWrapper(f, encoding="utf-8"), dtype=str, chunksize=chunksize,
                                  usecols=["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"]):
-            chunk = chunk[chunk["trip_id"].isin(keep)]
-            if not chunk.empty:
-                parts.append(chunk)
-    if not parts:
-        return pd.DataFrame(columns=["service_date", "route_id", "trip_id", "direction_id", "headsign",
-                                     "stop_id", "stop_sequence", "arrival_s", "departure_s"])
-    st = pd.concat(parts, ignore_index=True)
-    st = st.merge(trips[["trip_id", "route_id", "direction_id", "trip_headsign"]], on="trip_id")
-    return pd.DataFrame({
-        "service_date": day,
-        "route_id": st["route_id"],
-        "trip_id": st["trip_id"],
-        "direction_id": pd.to_numeric(st["direction_id"], errors="coerce").fillna(0).astype(int),
-        "headsign": st["trip_headsign"],
-        "stop_id": st["stop_id"],
-        "stop_sequence": st["stop_sequence"].astype(int),
-        "arrival_s": _to_seconds(st["arrival_time"]),
-        "departure_s": _to_seconds(st["departure_time"]),
-    })
+            chunk = chunk[chunk["trip_id"].isin(keep)].fillna("")
+            # Bus : les arrêts intermédiaires sans horaire (interpolés par les applis) sont écartés ;
+            # si seule l'arrivée ou le départ manque, on reprend l'autre.
+            chunk["arrival_time"] = chunk["arrival_time"].where(chunk["arrival_time"] != "", chunk["departure_time"])
+            chunk["departure_time"] = chunk["departure_time"].where(chunk["departure_time"] != "", chunk["arrival_time"])
+            chunk = chunk[chunk["arrival_time"] != ""]
+            if chunk.empty:
+                continue
+            st = chunk.merge(trips, on="trip_id")
+            yield pd.DataFrame({
+                "service_date": day,
+                "route_id": st["route_id"],
+                "trip_id": st["trip_id"],
+                "direction_id": pd.to_numeric(st["direction_id"], errors="coerce").fillna(0).astype(int),
+                "headsign": st["trip_headsign"],
+                "stop_id": st["stop_id"],
+                "stop_sequence": st["stop_sequence"].astype(int),
+                "arrival_s": _to_seconds(st["arrival_time"]),
+                "departure_s": _to_seconds(st["departure_time"]),
+            })
+
+
+def timetable(zf: zipfile.ZipFile, day: date, route_ids: set[str], chunksize: int = 500_000) -> pd.DataFrame:
+    parts = list(timetable_chunks(zf, day, route_ids, chunksize))
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=TIMETABLE_COLUMNS)
 
 
 def display_name(mode: str, short_name: str) -> str:
@@ -103,6 +116,8 @@ def display_name(mode: str, short_name: str) -> str:
         return f"Métro {short_name}"
     if mode == "rail":
         return f"RER {short_name}" if short_name in {"A", "B", "C", "D", "E"} else f"Train {short_name}"
+    if mode == "bus":
+        return f"Bus {short_name}"
     return short_name if short_name.upper().endswith("VAL") else f"Tram {short_name}"
 
 

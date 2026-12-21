@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import {
   CATEGORIES, MODE_LABEL, STATE_LABEL, STATE_RANK, clock, formatWait, groupByMode, lineLabel, minutesUntil,
-  parisSeconds, timeAgo, toggleFavorite, type FavoriteTrip, type Line, type LineState,
+  parisSeconds, reliabilityTone, timeAgo, toggleFavorite, type FavoriteTrip, type Line, type LineState,
 } from "~/utils/lines";
-import type { Departure, Journey, Stop } from "~/composables/useNetwork";
+import type { Departure, Journey, OtherMode, Stop } from "~/composables/useNetwork";
 
 type Tab = "itineraire" | "departs" | "trafic" | "favoris";
 type Place = Stop & { ids: string[] };
 
 const { token, user, alerts, connected, restore, loginGithub, loginDev, logout, getSubscription, saveSubscription, start } = useAlerts();
-const { lines, network, disruptions, live, load, searchStops, departures, journeys } = useNetwork();
+const { lines, network, disruptions, live, load, searchStops, departures, journeys, otherModes } = useNetwork();
 
 const tab = ref<Tab>("itineraire");
 const mapMode = ref<"trajet" | "reseau">("trajet");
@@ -57,6 +57,9 @@ const from = useAutocomplete();
 const to = useAutocomplete();
 const options = ref<Journey[]>([]);
 const chosen = ref(0);
+const sortBy = ref<"rapide" | "fiable">("rapide");
+const others = ref<OtherMode[]>([]);
+const otherShown = ref<OtherMode | null>(null);
 const searching = ref(false);
 const showResult = ref(false);
 const journey = computed(() => options.value[chosen.value] ?? null);
@@ -74,8 +77,10 @@ async function searchJourney() {
   if (from.text.value.trim().length < 2 || to.text.value.trim().length < 2) return;
   searching.value = true; error.value = "";
   try {
-    options.value = await journeys(from.text.value.trim(), to.text.value.trim());
-    chosen.value = 0;
+    const [o, f] = [from.text.value.trim(), to.text.value.trim()];
+    options.value = await journeys(o, f, sortBy.value);
+    chosen.value = 0; otherShown.value = null; others.value = [];
+    otherModes(o, f).then((x) => { others.value = x; }).catch(() => { others.value = []; });
     showResult.value = true;
     mapMode.value = "trajet";
     if (!options.value.length) error.value = "Aucun trajet direct ou avec une correspondance dans les deux prochaines heures.";
@@ -99,6 +104,14 @@ async function openFav(f: FavoriteTrip) {
   from.results.value = []; to.results.value = [];
   await searchJourney();
 }
+async function resort(by: "rapide" | "fiable") {
+  sortBy.value = by;
+  options.value = await journeys(from.text.value.trim(), to.text.value.trim(), by);
+  chosen.value = 0; otherShown.value = null;
+}
+const probableArrival = (j: Journey) => j.arrival_s + (j.reliability?.expected_delay_s ?? 0);
+const OTHER_ICON: Record<string, string> = { foot: "🚶", bike: "🚲", car: "🚗" };
+const OTHER_COLOR: Record<string, string> = { foot: "#7c8aa5", bike: "#16a34a", car: "#ef6c00" };
 const legLabel = (j: Journey) => (j.transfers === 0 ? "Direct" : `${j.transfers} correspondance${j.transfers > 1 ? "s" : ""}`);
 const stopsCount = (j: Journey) => j.legs.reduce((n, l) => n + l.stops.length - 1, 0);
 
@@ -164,7 +177,9 @@ const CATEGORY_TAG: Record<string, string> = {
 const STATUS_TAG: Record<string, string> = { announced: "Prévu", open: "En cours", closed: "Terminé" };
 
 // --- Carte : ce qu'elle montre selon l'onglet -------------------------------------------------------
-const mapJourney = computed(() => (tab.value === "itineraire" && showResult.value && journey.value ? journey.value.legs : null));
+const mapJourney = computed(() => (tab.value === "itineraire" && showResult.value && journey.value && !otherShown.value ? journey.value.legs : null));
+const mapPath = computed(() => (tab.value === "itineraire" && showResult.value && otherShown.value
+  ? { points: otherShown.value.geometry, color: OTHER_COLOR[otherShown.value.mode], label: otherShown.value.label } : null));
 const mapSelected = computed(() => (tab.value === "trafic" ? selected.value : null));
 const mapStop = computed(() => (tab.value === "departs" ? station.place.value : null));
 
@@ -319,8 +334,12 @@ const THEME_SWATCH: Record<string, [string, string]> = {
           </button>
           <template v-if="journey">
             <p class="big"><strong>{{ journey.duration_min }} min</strong></p>
-            <div v-if="options.length > 1" class="options" style="margin-bottom: 14px">
-              <button v-for="(o, i) in options" :key="i" :class="['option', chosen === i && 'on']" @click="chosen = i">
+            <div class="segmented" role="group" aria-label="Classer les trajets" style="margin-bottom: 12px">
+              <button :class="{ on: sortBy === 'rapide' }" @click="resort('rapide')">Plus rapide</button>
+              <button :class="{ on: sortBy === 'fiable' }" @click="resort('fiable')">Plus fiable</button>
+            </div>
+            <div class="options" style="margin-bottom: 14px">
+              <button v-for="(o, i) in options" :key="i" :class="['option', chosen === i && !otherShown && 'on']" @click="chosen = i; otherShown = null">
                 <span class="head"><span>{{ clock(o.departure_s) }} → {{ clock(o.arrival_s) }}</span><span>{{ o.duration_min }} min</span></span>
                 <span class="badges">
                   <template v-for="(l, k) in o.legs" :key="k">
@@ -328,6 +347,11 @@ const THEME_SWATCH: Record<string, [string, string]> = {
                     <LineBadge :mode="l.mode" :label="l.short_name" :color="l.color" :size="24" />
                   </template>
                   <small style="margin-left: auto">{{ legLabel(o) }}</small>
+                </span>
+                <span class="badges">
+                  <span :class="['rel', reliabilityTone(o.reliability?.score).tone]">{{ reliabilityTone(o.reliability?.score).label }}</span>
+                  <span v-if="o.reliability?.disrupted_now" class="rel poor">⚠ perturbé maintenant</span>
+                  <small v-if="o.reliability?.expected_delay_s" style="margin-left: auto">arrivée probable {{ clock(probableArrival(o)) }}</small>
                 </span>
               </button>
             </div>
@@ -350,11 +374,31 @@ const THEME_SWATCH: Record<string, [string, string]> = {
                     <li v-if="j === 0" class="board-on" :style="{ '--leg': leg.color ? '#' + leg.color : undefined }">
                       <LineBadge :mode="leg.mode" :label="leg.short_name" :color="leg.color" :size="26" /> vers {{ leg.destination }}
                     </li>
+                    <li v-if="j === 0 && leg.reliability" class="board-on rel-line" :style="{ '--leg': leg.color ? '#' + leg.color : undefined }">
+                      <span v-if="leg.reliability.score !== null">
+                        À cette heure : {{ Math.round((leg.reliability.on_time_rate ?? 0) * 100) }} % des trains à l'heure<template v-if="(leg.reliability.service_rate ?? 1) < 0.99">, {{ Math.round((1 - (leg.reliability.service_rate ?? 1)) * 100) }} % supprimés</template><template v-if="leg.reliability.avg_delay_s"> · retard habituel {{ leg.reliability.avg_delay_s }} s</template>
+                      </span>
+                      <span v-else>Pas encore d'historique de ponctualité pour cette ligne.</span>
+                      <span v-if="leg.reliability.live_state && leg.reliability.live_state !== 'normal'" :class="['state', leg.reliability.live_state]"> · en ce moment : {{ leg.reliability.live_reason }}</span>
+                      <span v-if="leg.reliability.open_disruptions" class="state perturbe"> · {{ leg.reliability.disruption_categories.map((c) => CATEGORY_TAG[c] ?? c).join(', ') }}</span>
+                    </li>
                   </template>
                 </template>
               </ul>
             </div>
             <p style="margin-top: 16px"><button class="textlink" @click="toggleFav">{{ isFavorite ? "★ Retirer des favoris" : "☆ Ajouter aux favoris" }}</button></p>
+            <template v-if="others.length">
+              <h2>Autrement</h2>
+              <div class="options">
+                <button v-for="m in others" :key="m.mode" :class="['option', otherShown?.mode === m.mode && 'on']" @click="otherShown = otherShown?.mode === m.mode ? null : m">
+                  <span class="head"><span>{{ OTHER_ICON[m.mode] }} {{ m.label }}</span><span>{{ m.duration_min }} min</span></span>
+                  <span class="badges">
+                    <small>{{ m.distance_km }} km<template v-if="m.co2_g"> · {{ (m.co2_g / 1000).toFixed(1) }} kg CO₂</template><template v-else> · 0 g CO₂</template></small>
+                    <small v-if="m.note" style="margin-left: auto" :title="m.note">{{ m.source === "estimation" ? "estimation" : "hors trafic réel" }}</small>
+                  </span>
+                </button>
+              </div>
+            </template>
             <p class="note">Horaires théoriques du GTFS IDFM du jour ; l'état des lignes est en direct.</p>
           </template>
         </section>
@@ -492,7 +536,7 @@ const THEME_SWATCH: Record<string, [string, string]> = {
 
       <main class="stage">
         <ClientOnly>
-          <MapView :network="network" :lines="lines" :selected="mapSelected" :stop="mapStop" :journey="mapJourney" :mode="mapMode" :theme="theme" @select="onMapSelect">
+          <MapView :network="network" :lines="lines" :selected="mapSelected" :stop="mapStop" :journey="mapJourney" :path="mapPath" :mode="mapMode" :theme="theme" @select="onMapSelect">
             <div class="mapmode" role="group" aria-label="Affichage de la carte">
               <button :class="{ on: mapMode === 'trajet' }" @click="mapMode = 'trajet'">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h7a4 4 0 0 1 0 8H9a4 4 0 0 0 0 8h9" /></svg> Trajet
@@ -501,11 +545,18 @@ const THEME_SWATCH: Record<string, [string, string]> = {
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" /></svg> Réseau
               </button>
             </div>
-            <div v-if="mapJourney && journey" class="card">
+            <div v-if="mapPath && otherShown" class="card">
+              <span style="font-size: 26px">{{ OTHER_ICON[otherShown.mode] }}</span>
+              <div>
+                <strong>{{ otherShown.duration_min }} min · {{ otherShown.label }}</strong>
+                <small>{{ otherShown.distance_km }} km<template v-if="otherShown.note"> · {{ otherShown.source === "estimation" ? "estimation" : "hors trafic réel" }}</template></small>
+              </div>
+            </div>
+            <div v-else-if="mapJourney && journey" class="card">
               <span style="display: flex; gap: 4px"><LineBadge v-for="(l, k) in journey.legs" :key="k" :mode="l.mode" :label="l.short_name" :color="l.color" :size="32" /></span>
               <div>
                 <strong>{{ journey.duration_min }} min · {{ legLabel(journey) }}</strong>
-                <small>{{ clock(journey.departure_s) }} → {{ clock(journey.arrival_s) }}</small>
+                <small>{{ clock(journey.departure_s) }} → {{ clock(journey.arrival_s) }} · {{ reliabilityTone(journey.reliability?.score).label }}</small>
               </div>
             </div>
             <div v-else-if="selectedLine && tab === 'trafic'" class="card">

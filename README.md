@@ -52,7 +52,10 @@ back-office, API, job Flink.
     Flink en direct (portions interrompues en pointillés, arrêts non desservis), lignes triées par gravité,
     fil des perturbations, impact par type, qualité de détection, ponctualité, déclaration opérateur ;
   - **application voyageur « Neomeo » (Nuxt / Vue, PWA)** : itinéraires calculés sur les horaires GTFS du
-    jour (direct ou une correspondance, frise des arrêts heure par heure), prochains départs par station
+    jour, **bus compris** (direct ou une correspondance, frise des arrêts heure par heure) et **classés par
+    fiabilité** au choix : chaque tronçon affiche la ponctualité historique de la ligne à cette heure (dbt)
+    et son état en direct (Flink), avec l'arrivée probable ; le même trajet **à pied, à vélo et en voiture**
+    (routeur OSRM d'OpenStreetMap, marge de trafic et CO₂ pour la voiture) ; prochains départs par station
     (tous les quais regroupés, vrai terminus des RER), info trafic en direct, trajets favoris, lignes
     suivies et alertes en direct (connexion GitHub) ; trois ambiances au choix (Riviera, Minuit, Crépuscule) ;
   - **back-office Django** : référentiel GTFS, journal des perturbations filtrable, **annonces planifiées**

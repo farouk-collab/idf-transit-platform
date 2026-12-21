@@ -33,6 +33,13 @@ class FakeRepo:
                                 "stops": [{"name": origin}, {"name": destination}]}
         return [{"legs": [leg(72000, 72480)]}, {"legs": [leg(72060, 72300), leg(72600, 73200)]}]
 
+    async def reliability(self, line_refs, hour):
+        return {"C01384": {"passages": 400, "on_time_rate": 0.9, "service_rate": 1.0, "avg_delay_s": 60,
+                           "state": "ralenti", "reason": "retard", "open_disruptions": 0, "categories": None}}
+
+    async def station_point(self, name):
+        return {"Gare de Lyon": (48.844, 2.374), "Saint-Lazare": (48.876, 2.325)}.get(name)
+
     async def latest_features(self, line_ref, limit):
         return [{"event_id": "e1", "scheduled_time": "t", "stop_index": 3, "prev_stop_delay_s": 60,
                  "target_delay_s": 75, "disruption_category": "aucune"}]
@@ -165,4 +172,23 @@ def test_journeys_summary(client):
 
 def test_journeys_rejects_same_station(client):
     assert client.get("/journeys", params={"from": "Nation", "to": "nation"}).status_code == 422
+
+
+def test_journeys_carry_reliability_and_can_sort_by_it(client):
+    options = client.get("/journeys", params={"from": "Gare de Lyon", "to": "Saint-Lazare"}).json()
+    rel = options[0]["reliability"]
+    assert rel["score"] == 0.9 and rel["disrupted_now"] is True and rel["expected_delay_s"] == 60
+    assert options[1]["reliability"]["score"] == 0.81  # deux tronçons : 0,9 × 0,9
+    fiable = client.get("/journeys", params={"from": "Gare de Lyon", "to": "Saint-Lazare", "sort": "fiable"}).json()
+    assert fiable[0]["reliability"]["live_score"] >= fiable[1]["reliability"]["live_score"]
+
+
+def test_other_modes_fall_back_to_estimates(client, monkeypatch):
+    import app.modes as m
+    monkeypatch.setattr(m, "OSRM", {k: "http://127.0.0.1:9/indisponible" for k in m.OSRM})
+    res = client.get("/journeys/other", params={"from": "Gare de Lyon", "to": "Saint-Lazare"}).json()
+    assert [x["mode"] for x in res] == ["foot", "bike", "car"]
+    assert all(x["source"] == "estimation" for x in res)
+    assert res[0]["duration_min"] > res[1]["duration_min"]  # à pied plus lent qu'à vélo
+    assert client.get("/journeys/other", params={"from": "Nulle Part", "to": "Saint-Lazare"}).status_code == 404
 

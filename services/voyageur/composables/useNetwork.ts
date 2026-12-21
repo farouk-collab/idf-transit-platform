@@ -10,11 +10,22 @@ export interface Disruption {
 export interface Departure { line_ref: string | null; short_name: string | null; mode: Line["mode"] | null; headsign: string; destination?: string | null; trip_id: string; departure_time: string }
 export interface Stop { stop_id: string; name: string; lat: number; lon: number; stop_ids?: string[] }
 export interface JourneyStop { stop_id: string; name: string; lat: number; lon: number; arrival_s: number; departure_s: number }
+export interface LegReliability {
+  score: number | null; on_time_rate: number | null; service_rate: number | null; avg_delay_s: number | null;
+  samples: number; live_state: string | null; live_reason: string | null; open_disruptions: number; disruption_categories: string[];
+}
 export interface JourneyLeg {
   line_ref: string | null; short_name: string | null; mode: Line["mode"] | null; color: string | null;
-  destination: string | null; departure_s: number; arrival_s: number; stops: JourneyStop[];
+  destination: string | null; departure_s: number; arrival_s: number; stops: JourneyStop[]; reliability?: LegReliability;
 }
-export interface Journey { legs: JourneyLeg[]; departure_s: number; arrival_s: number; duration_min: number; transfers: number }
+export interface Journey {
+  legs: JourneyLeg[]; departure_s: number; arrival_s: number; duration_min: number; transfers: number;
+  reliability?: { score: number | null; covered_legs: number; expected_delay_s: number; live_score: number | null; disrupted_now: boolean };
+}
+export interface OtherMode {
+  mode: "foot" | "bike" | "car"; label: string; duration_min: number; distance_km: number; co2_g: number;
+  geometry: [number, number][]; source: "osrm" | "estimation"; note: string | null;
+}
 
 const lines = ref<Line[]>([]);
 const network = ref<NetworkLine[]>([]);
@@ -62,8 +73,10 @@ export function useNetwork() {
   const searchStops = (q: string) => get<Stop[]>(`/stops?q=${encodeURIComponent(q)}&limit=6`);
   const departures = (stopId: string) => get<Departure[]>(`/stops/${encodeURIComponent(stopId)}/departures?limit=14`);
 
-  const journeys = (from: string, to: string) =>
-    get<Journey[]>(`/journeys?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+  const journeys = (from: string, to: string, sort: "rapide" | "fiable" = "rapide") =>
+    get<Journey[]>(`/journeys?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&sort=${sort}`);
+  const otherModes = (from: string, to: string) =>
+    get<OtherMode[]>(`/journeys/other?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
 
-  return { lines, network, disruptions, live, load, searchStops, departures, journeys };
+  return { lines, network, disruptions, live, load, searchStops, departures, journeys, otherModes };
 }

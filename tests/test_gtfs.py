@@ -2,6 +2,8 @@ import io
 import zipfile
 from datetime import date
 
+import pandas as pd
+
 from idf_pipelines import gtfs, weather
 
 FILES = {
@@ -18,7 +20,7 @@ FILES = {
     "stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
                       "T1,10:00:00,10:00:30,S1,1\nT1,10:04:00,10:04:30,S2,2\nT1,10:08:00,10:08:30,S3,3\n"
                       "T2,10:10:00,10:10:30,S1,1\nT2,10:14:00,10:14:30,S2,2\n"
-                      "T3,24:10:00,24:10:30,S3,1\nT9,10:00:00,10:00:00,S1,1\n",
+                      "T3,24:10:00,24:10:30,S3,1\nT9,10:00:00,10:00:00,S1,1\nT9,,,S2,2\nT9,10:09:00,,S3,3\n",
 }
 
 
@@ -31,10 +33,22 @@ def mini_gtfs() -> zipfile.ZipFile:
     return zipfile.ZipFile(buf)
 
 
-def test_lines_keep_only_structuring_network():
+def test_lines_include_buses_unless_restricted():
     df = gtfs.lines(mini_gtfs())
-    assert set(df["line_ref"]) == {"C01742", "C01371"}
-    assert dict(zip(df["line_ref"], df["mode"], strict=True)) == {"C01742": "rail", "C01371": "metro"}
+    assert dict(zip(df["line_ref"], df["mode"], strict=True)) == {"C01742": "rail", "C01371": "metro", "C99999": "bus"}
+    structuring = gtfs.lines(mini_gtfs(), gtfs.STRUCTURING_ROUTE_TYPES)
+    assert set(structuring["line_ref"]) == {"C01742", "C01371"}
+
+
+def test_timetable_chunks_are_streamed_and_complete():
+    zf = mini_gtfs()
+    chunks = list(gtfs.timetable_chunks(zf, date(2026, 12, 21), {"IDFM:C01742", "IDFM:C99999"}, chunksize=2))
+    assert len(chunks) > 1  # écrit morceau par morceau
+    assert {t for c in chunks for t in c["trip_id"]} == {"T1", "T2", "T3", "T9"}
+    bus = [c[c["trip_id"] == "T9"] for c in chunks]
+    bus = pd.concat(bus)
+    assert list(bus["stop_id"]) == ["S1", "S3"]  # arrêt sans horaire écarté
+    assert bus.loc[bus["stop_id"] == "S3", "departure_s"].iloc[0] == 10 * 3600 + 540  # départ repris de l'arrivée
 
 
 def test_active_services_apply_exceptions():
@@ -72,3 +86,4 @@ def test_display_names():
     assert gtfs.display_name("rail", "H") == "Train H"
     assert gtfs.display_name("tram", "T7") == "Tram T7"
     assert gtfs.display_name("tram", "ORLYVAL") == "ORLYVAL"
+    assert gtfs.display_name("bus", "91") == "Bus 91"

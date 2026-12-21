@@ -89,7 +89,7 @@ def gtfs_zip(context: AssetExecutionContext) -> MaterializeResult:
                                        "fichiers": MetadataValue.text(", ".join(sorted(files)))})
 
 
-@asset(group_name="gtfs", deps=[gtfs_zip], description="Lignes tram / métro / RER-train (ref.lines).")
+@asset(group_name="gtfs", deps=[gtfs_zip], description="Lignes tram / métro / RER-train / bus (ref.lines).")
 def ref_lines() -> MaterializeResult:
     with zipfile.ZipFile(gtfs_path()) as zf:
         df = gtfs.lines(zf)
@@ -114,14 +114,17 @@ def ref_stops() -> MaterializeResult:
        description="Horaires théoriques du jour pour le réseau structurant (ref.timetable).")
 def ref_timetable(context: AssetExecutionContext) -> MaterializeResult:
     day = datetime.now(PARIS).date()
+    rows, trips = 0, set()
     with pg() as conn:
         route_ids = {r[0] for r in _query(conn, "SELECT route_id FROM ref.lines")}
-        with zipfile.ZipFile(gtfs_path()) as zf:
-            df = gtfs.timetable(zf, day, route_ids)
         conn.cursor().execute("DELETE FROM ref.timetable WHERE service_date = %s", (day,))
-        copy_df(conn, "ref.timetable", df)
-    context.log.info(f"{len(df)} horaires pour le {day}")
-    return MaterializeResult(metadata={"date": str(day), "horaires": len(df), "courses": int(df["trip_id"].nunique())})
+        with zipfile.ZipFile(gtfs_path()) as zf:
+            for chunk in gtfs.timetable_chunks(zf, day, route_ids):  # écrit au fil de l'eau
+                copy_df(conn, "ref.timetable", chunk)
+                rows += len(chunk)
+                trips |= set(chunk["trip_id"])
+    context.log.info(f"{rows} horaires pour le {day}")
+    return MaterializeResult(metadata={"date": str(day), "horaires": rows, "courses": len(trips)})
 
 
 @asset(group_name="gtfs", deps=[ref_timetable],
@@ -129,10 +132,11 @@ def ref_timetable(context: AssetExecutionContext) -> MaterializeResult:
 def simulator_reference() -> MaterializeResult:
     day = datetime.now(PARIS).date()
     with pg() as conn:
-        tt = pd.read_sql("SELECT * FROM ref.timetable WHERE service_date = %(d)s", conn, params={"d": day})
-        stops_df = pd.read_sql("SELECT stop_id, name, lat, lon FROM ref.stops", conn)
         lines_df = pd.read_sql("SELECT * FROM ref.lines", conn)
-    lines_df = lines_df[lines_df["mode"].isin(SIM_MODES)]
+        lines_df = lines_df[lines_df["mode"].isin(SIM_MODES)]  # pas de bus dans le simulateur
+        tt = pd.read_sql("SELECT * FROM ref.timetable WHERE service_date = %(d)s AND route_id = ANY(%(r)s)",
+                         conn, params={"d": day, "r": list(lines_df["route_id"])})
+        stops_df = pd.read_sql("SELECT stop_id, name, lat, lon FROM ref.stops", conn)
     paths = gtfs.line_paths(tt[tt["route_id"].isin(lines_df["route_id"])], stops_df, lines_df)
     out = DATA_DIR / "reference" / "lines.json"
     out.parent.mkdir(parents=True, exist_ok=True)

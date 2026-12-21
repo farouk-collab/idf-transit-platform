@@ -11,6 +11,7 @@ const props = defineProps<{
   selected: string | null;
   stop: Stop | null;
   journey: JourneyLeg[] | null;
+  path?: { points: [number, number][]; color: string; label: string } | null;
   mode: "trajet" | "reseau";
   theme: string;
 }>();
@@ -50,7 +51,7 @@ function draw() {
   focusLayer.clearLayers();
   const journey = props.mode === "trajet" ? props.journey : null;
   const focus = props.mode === "trajet" && !journey ? props.selected : null;
-  const dimOthers = Boolean(journey || focus);
+  const dimOthers = Boolean(journey || focus || (props.mode === "trajet" && props.path));
 
   for (const line of props.network) {
     if (line.stops.length < 2 || line.line_ref === focus) continue;
@@ -95,6 +96,15 @@ function draw() {
     if (fit) map.flyToBounds(L.latLngBounds(all), { padding: [80, 80], duration: 0.8, maxZoom: 14 });
   }
 
+  if (props.path && props.path.points.length > 1) {
+    const pts = props.path.points;
+    L.polyline(pts, { color: outline, weight: 9, opacity: 0.85, interactive: false }).addTo(focusLayer);
+    L.polyline(pts, { color: props.path.color, weight: 5, opacity: 1, dashArray: "1 9", lineCap: "round", interactive: false }).addTo(focusLayer);
+    endpoint(pts[0], props.path.label);
+    endpoint(pts[pts.length - 1], "Arrivée");
+    if (fit) map.flyToBounds(L.latLngBounds(pts), { padding: [80, 80], duration: 0.8, maxZoom: 15 });
+  }
+
   if (props.stop && !legs.length) {
     const p: [number, number] = [props.stop.lat, props.stop.lon];
     endpoint(p, props.stop.name);
@@ -115,7 +125,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => { clearTimeout(pending); map?.remove(); });
 
-watch(() => [props.selected, props.mode, props.journey, props.stop], () => schedule(true));
+watch(() => [props.selected, props.mode, props.journey, props.stop, props.path], () => schedule(true));
 watch(() => [props.network, props.theme], () => schedule());
 watch(() => props.lines.map((l) => l.state).join(), () => schedule());
 

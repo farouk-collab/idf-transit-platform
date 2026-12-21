@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, toggleFavorite, formatWait, groupByMode, lineLabel, minutesUntil, pushAlert, roundelShape, textOn, timeAgo, type Alert } from "../utils/lines";
+import { reliabilityTone, clock, toggleFavorite, formatWait, groupByMode, lineLabel, minutesUntil, pushAlert, roundelShape, textOn, timeAgo, type Alert } from "../utils/lines";
 
 describe("application voyageur", () => {
   it("regroupe les lignes par mode, triées naturellement, sans TER", () => {
@@ -62,5 +62,19 @@ describe("itinéraires et favoris", () => {
     const once = toggleFavorite([], t);
     expect(once).toEqual([t]);
     expect(toggleFavorite(once, { ...t })).toEqual([]);
+  });
+});
+
+describe("fiabilité et bus", () => {
+  it("traduit un score de fiabilité en libellé et en ton", () => {
+    expect(reliabilityTone(0.93)).toEqual({ label: "Fiable à 93 %", tone: "good" });
+    expect(reliabilityTone(0.8).tone).toBe("fair");
+    expect(reliabilityTone(0.5).tone).toBe("poor");
+    expect(reliabilityTone(null)).toEqual({ label: "Fiabilité inconnue", tone: "unknown" });
+  });
+
+  it("nomme les bus et leur donne une pastille propre", () => {
+    expect(lineLabel({ mode: "bus", short_name: "91" })).toBe("Bus 91");
+    expect(roundelShape("bus")).toBe("bus");
   });
 });
