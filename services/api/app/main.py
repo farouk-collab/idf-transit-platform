@@ -9,6 +9,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
 import redis.asyncio as redis
@@ -101,6 +102,20 @@ async def lines(mode: Literal["metro", "rail", "tram"] | None = None, r: Reposit
                 c: Cache = Depends(cache)):
     """Toutes les lignes structurantes avec leur état courant calculé par Flink."""
     return await c.get_or_set(Cache.key("lines", {"mode": mode}), lambda: r.lines(mode))
+
+
+@app.get("/network", tags=["réseau"])
+async def network(request: Request, c: Cache = Depends(cache)):
+    """Tracé des lignes (arrêts ordonnés et coordonnées) issu du GTFS, pour la carte.
+    Lu dans le fichier produit par Dagster ; mis en cache une heure."""
+    async def load():
+        path = Path(settings.reference_path)
+        if not path.exists():
+            return []
+        data = json.loads(path.read_text(encoding="utf-8"))
+        colors = {row["line_ref"]: row.get("color") for row in await request.app.state.repo.lines(None)}
+        return [{**line, "color": colors.get(line["line_ref"])} for line in data]
+    return await c.get_or_set("api:network", load, ttl_s=3600)
 
 
 @app.get("/lines/{line_ref}/status", tags=["réseau"])

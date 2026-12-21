@@ -29,6 +29,14 @@ const SubscriptionIn = z.object({
 export function createAlertsServer(store: Store, cfg: Config, engine = new AlertEngine()) {
   const app = express();
   app.use(express.json());
+  // CORS : l'application voyageur (Nuxt) est servie depuis une autre origine.
+  app.use((req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", cfg.frontUrl ?? "*");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    res.setHeader("Access-Control-Allow-Methods", "GET, PUT, POST, OPTIONS");
+    if (req.method === "OPTIONS") { res.sendStatus(204); return; }
+    next();
+  });
   const registry = new Registry();
   collectDefaultMetrics({ register: registry });
   const sent = new Counter({ name: "alerts_sent_total", help: "Alertes envoyées", labelNames: ["kind"], registers: [registry] });

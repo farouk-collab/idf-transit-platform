@@ -42,7 +42,15 @@ des retards par ML**, carte live et alertes voyageurs.
   **WebSocket** les alertes « annoncé / en cours / terminé » (travaux, grève, manifestation,
   accident…), les dégradations **détectées par Flink** (avec anti-rebond) et les arrêts non desservis ;
   historique dans **MongoDB** (dédoublonné, expiration 7 jours), métriques Prometheus, 13 tests vitest.
-- [ ] E8 fronts React / Nuxt / Django · E9 BI · E10 Kubernetes / AWS / Nginx · E11 vitrine.
+- [x] **E8 — Interfaces** :
+  - **console d'exploitation React** (Vite, Leaflet, Recharts) : carte du réseau réel colorée par l'état
+    Flink en direct (portions interrompues en pointillés, arrêts non desservis), lignes triées par gravité,
+    fil des perturbations, impact par type, qualité de détection, ponctualité, déclaration opérateur ;
+  - **application voyageur Nuxt / Vue** (PWA installable, service worker, notifications) : connexion
+    GitHub, choix des lignes et des types d'alertes, alertes en direct ;
+  - **back-office Django** : référentiel GTFS, journal des perturbations filtrable, **annonces planifiées**
+    (travaux, grève, manifestation…) publiées en un clic vers le réseau.
+- [ ] E9 BI · E10 Kubernetes / AWS / Nginx · E11 vitrine.
 
 ## Perturbations prises en compte
 
@@ -117,7 +125,8 @@ docker exec idf-timescaledb psql -U transit -d transit \
   -c "SELECT line_name, count(*), avg(delay_s) FROM raw.passages GROUP BY 1;"
 ```
 
-API : http://127.0.0.1:8010/docs · Alertes : http://127.0.0.1:8020 · MLflow : http://localhost:5501 · Airflow : http://localhost:8093 (admin / admin, local) ·
+Console : http://127.0.0.1:8030 · App voyageur : http://127.0.0.1:8040 ·
+Back-office : http://127.0.0.1:8050 (admin / admin, local) · API : http://127.0.0.1:8010/docs · Alertes : http://127.0.0.1:8020 · MLflow : http://localhost:5501 · Airflow : http://localhost:8093 (admin / admin, local) ·
 Flink : http://localhost:8091 · Dagster : http://localhost:3001 (jobs `gtfs_quotidien`, `meteo_horaire`, `archive_quotidienne`) ·
 Kafka UI : http://localhost:8090 · TimescaleDB : `localhost:5434` · MongoDB : `localhost:27018`.
 

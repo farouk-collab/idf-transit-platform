@@ -1,0 +1,22 @@
+{
+  "name": "idf-voyageur",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Application voyageur (PWA Nuxt) : mes lignes, mes alertes en direct",
+  "scripts": {
+    "dev": "nuxt dev",
+    "generate": "nuxt generate",
+    "typecheck": "nuxt typecheck",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "nuxt": "^3.15.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "vue-tsc": "^2.2.0"
+  }
+}

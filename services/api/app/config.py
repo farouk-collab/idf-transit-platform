@@ -18,6 +18,7 @@ class Settings:
         "operateur": (os.getenv("API_OPERATOR_PASSWORD", "operateur"), "operator"),
         "lecteur": (os.getenv("API_VIEWER_PASSWORD", "lecteur"), "viewer"),
     })
+    reference_path: str = os.getenv("REFERENCE_PATH", "/data/reference/lines.json")
     cache_ttl_s: int = int(os.getenv("CACHE_TTL_S", "15"))
     live_topics: tuple = ("transit.line_status", "transit.disruptions", "transit.stop_alerts")
 

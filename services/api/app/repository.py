@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS api.users (
 
 class Repository:
     def __init__(self, dsn: str):
-        self.pool = AsyncConnectionPool(dsn, min_size=1, max_size=10, open=False,
+        # check : une connexion coupée (redémarrage de la base…) est détectée avant usage, pas après un délai.
+        self.pool = AsyncConnectionPool(dsn, min_size=1, max_size=10, open=False, timeout=10,
+                                        check=AsyncConnectionPool.check_connection,
                                         kwargs={"row_factory": dict_row, "autocommit": True})
 
     async def open(self) -> None:

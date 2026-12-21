@@ -236,6 +236,8 @@ services:
       KAFKA_BOOTSTRAP: kafka:9092
       MLFLOW_TRACKING_URI: http://mlflow:5000
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+    volumes:
+      - lake-data:/data:ro
     depends_on:
       timescaledb:
         condition: service_healthy
@@ -260,12 +262,55 @@ services:
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       PUBLIC_URL: http://127.0.0.1:8020
+      FRONT_URL: http://127.0.0.1:8040                    # retour OAuth et origine CORS de l'app voyageur
       ALERTS_DEV_LOGIN: ${ALERTS_DEV_LOGIN:-true}         # à désactiver hors développement
     depends_on:
       mongodb:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  # --- Interfaces (E8) ---
+  console:            # exploitation : carte en direct, perturbations, analyse, déclaration
+    build:
+      context: ./services/console
+      args:
+        VITE_API_URL: http://127.0.0.1:8010
+    container_name: idf-console
+    ports:
+      - "8030:80"
+    depends_on:
+      - api
+
+  voyageur:           # application voyageur (PWA) : abonnements et alertes
+    build:
+      context: ./services/voyageur
+      args:
+        NUXT_PUBLIC_API_URL: http://127.0.0.1:8010
+        NUXT_PUBLIC_ALERTS_URL: http://127.0.0.1:8020
+    container_name: idf-voyageur
+    ports:
+      - "8040:80"
+    depends_on:
+      - alerts
+
+  backoffice:         # Django admin : référentiel, journal des perturbations, annonces planifiées
+    build: ./services/backoffice
+    container_name: idf-backoffice
+    ports:
+      - "8050:8000"
+    environment:
+      PG_HOST: timescaledb
+      API_URL: http://api:8000
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-only-change-me}
+      DJANGO_SUPERUSER_USERNAME: admin
+      DJANGO_SUPERUSER_PASSWORD: ${BACKOFFICE_ADMIN_PASSWORD:-admin}
+      DJANGO_SUPERUSER_EMAIL: admin@example.org
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      api:
+        condition: service_started
 
   # --- MLOps : suivi des expériences et registre de modèles ---
   mlflow:

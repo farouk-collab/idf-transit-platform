@@ -75,7 +75,7 @@ flowchart LR
 - [x] **E5 — ML** : prédiction de retard, MLflow, évaluation honnête vs référence ; Airflow pour le réentraînement.
 - [x] **E6 — API** : FastAPI REST + WebSocket, cache Redis, JWT.
 - [x] **E7 — Alertes** : service Node.js/TypeScript, OAuth2, abonnements par ligne.
-- [ ] **E8 — Fronts** : console React, app voyageur Nuxt (PWA), back-office Django.
+- [x] **E8 — Fronts** : console React, app voyageur Nuxt (PWA), back-office Django.
 - [ ] **E9 — BI** : Metabase + export Power BI.
 - [ ] **E10 — Prod** : Nginx TLS, Kubernetes (Kustomize), Prometheus/Grafana, déploiement AWS, doc sécurité.
 - [ ] **E11 — Vitrine** : README, vidéo de démo, ajout au CV et au portfolio.
