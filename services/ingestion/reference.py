@@ -1,10 +1,16 @@
-"""Référentiel minimal des lignes simulées (E1).
+"""Référentiel des lignes simulées.
 
-Les identifiants de ligne suivent le format IDFM (« C0xxxx », référentiel des lignes
-d'Île-de-France Mobilités). Les coordonnées sont approximatives : l'étape E2 remplacera ce
-référentiel par le GTFS officiel d'IDFM (arrêts, horaires théoriques, tracés).
+Par défaut, quatre lignes codées en dur (coordonnées approximatives). Si le fichier produit
+par Dagster à partir du GTFS officiel d'IDFM existe (`REFERENCE_PATH`, étape E2), on l'utilise :
+toutes les lignes de métro, RER/train et tram, avec leurs vrais arrêts, temps de parcours et
+intervalles mesurés dans les horaires théoriques.
+
+Les identifiants de ligne suivent le format IDFM (« C0xxxx »).
 """
+import json
+import os
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -29,7 +35,7 @@ def _stops(prefix: str, rows: list[tuple[str, float, float]]) -> tuple[Stop, ...
     return tuple(Stop(f"{prefix}:{i:02d}", name, lat, lon) for i, (name, lat, lon) in enumerate(rows))
 
 
-LINES: tuple[Line, ...] = (
+DEFAULT_LINES: tuple[Line, ...] = (
     Line("C01384", "Métro 14", "metro", 180, 100, _stops("M14", [
         ("Saint-Denis Pleyel", 48.9187, 2.3436),
         ("Saint-Lazare", 48.8754, 2.3254),
@@ -78,4 +84,26 @@ LINES: tuple[Line, ...] = (
     ])),
 )
 
+
+
+def load_gtfs_reference(path: Path) -> tuple[Line, ...]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    lines = []
+    for item in data:
+        stops = tuple(Stop(s["stop_id"], s["name"], s["lat"], s["lon"]) for s in item["stops"])
+        if len(stops) >= 2:
+            lines.append(Line(item["line_ref"], item["name"], item["mode"], item["headway_s"], item["run_s"], stops))
+    return tuple(lines)
+
+
+def load_lines() -> tuple[Line, ...]:
+    path = Path(os.getenv("REFERENCE_PATH", "/data/reference/lines.json"))
+    if path.exists():
+        lines = load_gtfs_reference(path)
+        if lines:
+            return lines
+    return DEFAULT_LINES
+
+
+LINES: tuple[Line, ...] = load_lines()
 LINES_BY_REF = {line.line_ref: line for line in LINES}

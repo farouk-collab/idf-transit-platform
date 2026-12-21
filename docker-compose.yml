@@ -103,8 +103,11 @@ services:
     environment:
       <<: *ingestion-env
       PRIM_API_KEY: ${PRIM_API_KEY:-}
+      REFERENCE_PATH: /data/reference/lines.json
       SIM_SPEED: ${SIM_SPEED:-1}
       SIM_RAIN_MM: ${SIM_RAIN_MM:-0}
+    volumes:
+      - lake-data:/data:ro
 
   sink-timescale:
     <<: *ingestion
@@ -124,7 +127,33 @@ services:
       mongodb:
         condition: service_healthy
 
+  # --- Orchestration batch : Dagster (GTFS IDFM, météo, archive du lac) ---
+  dagster-webserver: &dagster
+    build: ./orchestration/dagster
+    container_name: idf-dagster
+    ports:
+      - "3001:3000"
+    environment: &dagster-env
+      PG_DSN: postgresql://transit:transit@timescaledb:5432/transit
+      DATA_DIR: /data
+      SQL_DIR: /sql
+    volumes:
+      - lake-data:/data
+      - dagster-home:/opt/dagster/home/storage
+      - ./db/init:/sql:ro
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+
+  dagster-daemon:
+    <<: *dagster
+    container_name: idf-dagster-daemon
+    ports: []
+    command: ["dagster-daemon", "run", "-w", "workspace.yaml"]
+
 volumes:
+  lake-data:
+  dagster-home:
   kafka-data:
   timescale-data:
   mongo-data:

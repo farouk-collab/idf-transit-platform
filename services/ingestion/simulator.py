@@ -117,12 +117,18 @@ class Trip:
 
 
 class Simulator:
+    # Ordres de grandeur à l'échelle du réseau entier (réglables) :
+    UNPLANNED_PER_HOUR = 8.0   # incidents imprévus par heure sur tout le réseau
+    PLANNED_PER_HOUR = 1.5     # annonces de travaux / grèves / manifestations / événements par heure
+
     def __init__(self, seed: int | None = None, rain_mm: float = 0.0,
-                 disruption_rate: float = 0.002, planned_rate: float = 0.0003):
+                 disruption_rate: float | None = None, planned_rate: float | None = None):
         self.rng = random.Random(seed)
         self.rain_mm = rain_mm
-        self.disruption_rate = disruption_rate  # imprévues : probabilité par ligne et par seconde simulée
-        self.planned_rate = planned_rate  # prévues : probabilité d'annonce par ligne et par seconde simulée
+        n = max(1, len(LINES))
+        # Probabilités par ligne et par seconde simulée, déduites des fréquences réseau.
+        self.disruption_rate = disruption_rate if disruption_rate is not None else self.UNPLANNED_PER_HOUR / 3600 / n
+        self.planned_rate = planned_rate if planned_rate is not None else self.PLANNED_PER_HOUR / 3600 / n
         self.trips: list[Trip] = []
         self.disruptions: dict[str, Disruption] = {}
         self._next_departure: dict[tuple[str, int], int] = {}

@@ -1,0 +1,7 @@
+dagster==1.9.6
+dagster-webserver==1.9.6
+pandas==2.2.3
+pyarrow==18.1.0
+psycopg2-binary==2.9.10
+requests==2.32.3
+sqlalchemy==2.0.36
