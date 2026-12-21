@@ -218,7 +218,11 @@ services:
         condition: service_started
       kafka:
         condition: service_healthy
-    environment: *flink-env
+    environment:
+      <<: *flink-env
+      PG_URL: jdbc:postgresql://timescaledb:5432/transit
+      PG_USER: transit
+      PG_PASSWORD: transit
     entrypoint: ["/bin/bash", "/opt/flink/supervise.sh"]
 
   # --- Transformation : dbt (à la demande : docker compose run --rm dbt build) ---

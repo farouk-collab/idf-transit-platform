@@ -20,3 +20,4 @@ configMapGenerator:
       - sql/002_ref.sql
       - sql/003_streaming.sql
       - sql/004_bi.sql
+      - sql/005_thresholds.sql

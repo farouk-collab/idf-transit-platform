@@ -10,6 +10,11 @@ vars:
   late_threshold_s: 180        # « à l'heure » = moins de 3 min de retard (convention IDFM)
   tz: "Europe/Paris"
   weather_zone: "paris_centre"
+  # Seuils de détection Flink appris par ligne et par heure (voir macros/line_thresholds.sql)
+  threshold_quantile: 0.99     # quantile du retard « normal » (fenêtres sans perturbation)
+  threshold_margin_s: 30       # marge ajoutée au quantile pour l'état « ralenti »
+  threshold_min_windows: 30    # historique minimum par (ligne, heure), sinon repli sur l'heure
+  evaluation_train_share: 0.6  # part la plus ancienne de l'historique servant à apprendre les seuils
 
 models:
   idf_transit:

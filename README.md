@@ -150,20 +150,25 @@ Réseau simulé sur les **46 lignes réelles** (métro, RER, train, tram, VAL), 
 Pour une grève, des travaux ou une manifestation, l'effet se mesure en trains ou en arrêts
 supprimés, pas en retard : c'est voulu.
 
-**Détection automatique par Flink** (sur tout l'échantillon, 221 perturbations évaluées) :
+**Détection automatique par Flink, seuils appris par ligne et par heure.** Une règle fixe
+(« ralentie au-delà de 2 min de retard moyen ») sonnait à chaque heure de pointe : 97 % des
+fausses alertes venaient de là. dbt apprend désormais, pour chaque ligne et chaque heure, le
+retard habituel hors perturbation (99ᵉ centile + marge) ; Flink lit ces seuils en direct par une
+jointure JDBC (cache d'une heure, repli sur les règles fixes sans historique).
 
-| Effet attendu | Détectées | Délai médian |
+Évaluation honnête : seuils appris sur les 60 % les plus anciens de l'historique, testés sur les
+40 % les plus récents, jamais vus ([fct_threshold_evaluation](transform/dbt/models/marts/fct_threshold_evaluation.sql)) :
+
+| Sur la période de test | Règles fixes | Seuils par ligne et heure |
 |---|---|---|
-| Trafic interrompu (accident, colis suspect, travaux) | **22 / 30 (73 %)** | **0,9 min** |
-| Stations fermées (manifestation) | 3 / 3 | 1,6 min |
-| Service réduit (grève) | 1 / 1 | 164 min |
-| Retards seuls (incidents, pannes…) | 25 / 187 (13 %) | 24 min |
+| **Fausses alertes** (fenêtres dégradées sans perturbation) | 31,8 % | **10,2 %** |
+| Interruptions (accident, colis suspect, travaux) | 22 / 22 en 0,9 min | 22 / 22 en 0,9 min |
+| Service réduit (grève) | 4 / 6 | 4 / 6 |
+| Retards seuls (incidents, pannes…) | 39 / 139 (28 %) | 36 / 139 (26 %) |
 
-**Limite assumée** : 38 % des fenêtres signalées « dégradées » ne correspondent à aucune
-perturbation déclarée. Le seuil (part de trains à plus de 3 min) est trop sensible aux
-fluctuations normales ; c'est la prochaine amélioration (seuil par ligne et par heure).
-Le premier essai sur 4 h (3 / 3 interruptions, 2,5 % de fausses alertes) était trop petit
-pour être représentatif.
+Les fausses alertes sont divisées par trois sans rien perdre sur les interruptions ; en
+contrepartie, trois petits incidents de retard de plus passent inaperçus. Les petits retards
+restent le point faible : leur effet se confond souvent avec la variation normale.
 
 ### Modèle de retard : résultat honnête
 

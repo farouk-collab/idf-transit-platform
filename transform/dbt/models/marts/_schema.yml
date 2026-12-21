@@ -56,3 +56,27 @@ models:
       - name: recall
         tests:
           - dbt_utils_between_0_1
+
+  - name: line_hour_thresholds
+    description: Seuils de détection appris par ligne et par heure, lus en direct par Flink.
+    tests:
+      - unique_combination:
+          columns: [line_ref, hour_paris]
+    columns:
+      - name: hour_paris
+        tests: [not_null]
+      - name: slow_delay_s
+        tests: [not_null]
+      - name: source
+        tests:
+          - accepted_values:
+              values: ["ligne_heure", "heure", "defaut"]
+
+  - name: fct_threshold_evaluation
+    description: Règles fixes contre seuils par ligne et par heure, sur une période de test jamais vue.
+    columns:
+      - name: rule
+        tests:
+          - accepted_values:
+              values: ["fixes", "par_ligne_heure"]
+

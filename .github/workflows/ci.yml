@@ -136,5 +136,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose build
-      - name: Vérifie la présence du job Flink SQL
-        run: grep -q "INSERT INTO line_status" streaming/flink/sql/line_status.sql
+      # Les services sous profil ne sont pas construits par défaut : on construit aussi l'image
+      # Flink (connecteurs Kafka et JDBC), sinon une erreur de build passerait inaperçue.
+      - run: docker compose --profile streaming build flink-jobmanager
+      - name: Vérifie le job Flink SQL (seuils appris, aucun identifiant en clair)
+        run: |
+          grep -q "INSERT INTO line_status" streaming/flink/sql/line_status.sql
+          grep -q "FOR SYSTEM_TIME AS OF" streaming/flink/sql/line_status.sql
+          ! grep -qiE "'password' = '[^_]" streaming/flink/sql/line_status.sql

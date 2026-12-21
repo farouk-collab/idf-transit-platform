@@ -3,6 +3,7 @@ select
     line_name,
     window_start,
     window_end,
+    extract(hour from window_end at time zone '{{ var("tz") }}')::int as hour_paris,
     passages,
     served,
     skipped,
