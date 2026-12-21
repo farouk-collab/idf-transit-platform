@@ -1,0 +1,13 @@
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E9", "F", "B", "I"]
+
+[tool.ruff.lint.isort]
+known-local-folder = ["kafka_utils", "reference", "simulator", "prim", "producer", "sink_timescale", "sink_mongo"]
+
+[tool.pytest.ini_options]
+pythonpath = ["services/ingestion"]
+testpaths = ["tests"]

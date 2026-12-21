@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.pytest_cache/
+.ruff_cache/
+data/
+*.parquet
+mlruns/
+*.log
+.DS_Store
+.idea/
+.vscode/
+node_modules/
