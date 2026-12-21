@@ -32,6 +32,22 @@ jobs:
           DBT_PROFILES_DIR: .
         run: dbt parse
 
+  alerts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/alerts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/alerts/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   images:
     runs-on: ubuntu-latest
     needs: python

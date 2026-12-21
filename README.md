@@ -36,8 +36,13 @@ des retards par ML**, carte live et alertes voyageurs.
   opérateur (publiée dans Kafka), **WebSocket** `/ws/live` filtrable par ligne et relais Redis pub/sub ;
   cache **Redis**, authentification **JWT** (rôles lecteur / opérateur, mots de passe bcrypt),
   métriques **Prometheus** sur `/metrics`. Documentation interactive : `/docs`.
-- [ ] E7 alertes Node.js ·
-  E8 fronts React / Nuxt / Django · E9 BI · E10 Kubernetes / AWS / Nginx · E11 vitrine.
+- [x] **E7 — Alertes voyageurs (Node.js / TypeScript)** : connexion **OAuth2 GitHub** (code
+  d'autorisation, `state` signé anti-CSRF) ou jeton de l'API, abonnement à des lignes, des arrêts et
+  des types de perturbation ; le service écoute le canal Redis publié par l'API et pousse en
+  **WebSocket** les alertes « annoncé / en cours / terminé » (travaux, grève, manifestation,
+  accident…), les dégradations **détectées par Flink** (avec anti-rebond) et les arrêts non desservis ;
+  historique dans **MongoDB** (dédoublonné, expiration 7 jours), métriques Prometheus, 13 tests vitest.
+- [ ] E8 fronts React / Nuxt / Django · E9 BI · E10 Kubernetes / AWS / Nginx · E11 vitrine.
 
 ## Perturbations prises en compte
 
@@ -112,7 +117,7 @@ docker exec idf-timescaledb psql -U transit -d transit \
   -c "SELECT line_name, count(*), avg(delay_s) FROM raw.passages GROUP BY 1;"
 ```
 
-API : http://127.0.0.1:8010/docs · MLflow : http://localhost:5501 · Airflow : http://localhost:8093 (admin / admin, local) ·
+API : http://127.0.0.1:8010/docs · Alertes : http://127.0.0.1:8020 · MLflow : http://localhost:5501 · Airflow : http://localhost:8093 (admin / admin, local) ·
 Flink : http://localhost:8091 · Dagster : http://localhost:3001 (jobs `gtfs_quotidien`, `meteo_horaire`, `archive_quotidienne`) ·
 Kafka UI : http://localhost:8090 · TimescaleDB : `localhost:5434` · MongoDB : `localhost:27018`.
 

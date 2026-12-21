@@ -165,17 +165,19 @@ class DisruptionIn(BaseModel):
 
 
 @app.post("/disruptions", status_code=201, tags=["perturbations"])
-async def declare(body: DisruptionIn, request: Request, user: dict = Depends(require_role("operator"))):
+async def declare(body: DisruptionIn, request: Request, user: dict = Depends(require_role("operator")),
+                  r: Repository = Depends(repo)):
     """Déclaration manuelle par un opérateur : publiée dans Kafka comme les autres perturbations."""
     producer = request.app.state.producer
     if producer is None:
         raise HTTPException(503, "Kafka indisponible")
     now = int(time.time() * 1000)
     start = now + body.starts_in_min * 60_000
+    line_name = await r.line_name(body.line_ref)
     event = {
         "type": "disruption", "disruption_id": f"OPS-{body.line_ref}-{now}",
         "status": "announced" if body.starts_in_min > 0 else "open",
-        "line_ref": body.line_ref, "line_name": body.line_ref, "category": body.category, "cause": body.category,
+        "line_ref": body.line_ref, "line_name": line_name, "category": body.category, "cause": body.category,
         "planned": body.planned, "effect": body.effect, "severity": "major" if body.effect != "delay" else "minor",
         "service_ratio": None, "message": body.message, "stop_from": None, "stop_to": None,
         "announced_time": now, "start_time": start, "end_time": start + body.duration_min * 60_000,

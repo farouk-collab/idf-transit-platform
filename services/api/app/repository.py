@@ -60,6 +60,18 @@ class Repository:
             ORDER BY l.mode, l.short_name
         """, {"mode": mode})
 
+    async def line_name(self, line_ref: str) -> str:
+        """Nom voyageur (« RER A », « Métro 14 », « Tram T7 ») à partir du référentiel GTFS."""
+        rows = await self._fetch("""
+            SELECT CASE mode WHEN 'metro' THEN 'Métro ' || short_name
+                             WHEN 'rail' THEN (CASE WHEN short_name IN ('A','B','C','D','E') THEN 'RER ' ELSE 'Train ' END)
+                                              || short_name
+                             ELSE CASE WHEN upper(short_name) LIKE '%%VAL' THEN short_name ELSE 'Tram ' || short_name END
+                   END AS name
+            FROM ref.lines WHERE line_ref = %(l)s LIMIT 1
+        """, {"l": line_ref})
+        return rows[0]["name"] if rows else line_ref
+
     async def line_status_history(self, line_ref: str, limit: int) -> list[dict]:
         return await self._fetch("""
             SELECT window_start, window_end, passages, served, skipped, avg_delay_s, max_delay_s,

@@ -25,6 +25,9 @@ class FakeRepo:
     async def line_status_history(self, line_ref, limit):
         return [] if line_ref == "INCONNUE" else [{"state": "normal", "window_end": "2026-12-21T10:00:00Z"}]
 
+    async def line_name(self, line_ref):
+        return {"C01742": "RER A"}.get(line_ref, line_ref)
+
     async def latest_features(self, line_ref, limit):
         return [{"event_id": "e1", "scheduled_time": "t", "stop_index": 3, "prev_stop_delay_s": 60,
                  "target_delay_s": 75, "disruption_category": "aucune"}]
@@ -99,7 +102,7 @@ def test_declare_disruption_requires_operator(client):
     assert client.post("/disruptions", json=body).status_code == 401
     assert client.post("/disruptions", json=body, headers=token("viewer")).status_code == 403
     r = client.post("/disruptions", json=body, headers=token("operator"))
-    assert r.status_code == 201 and r.json()["status"] == "announced"
+    assert r.status_code == 201 and r.json()["status"] == "announced" and r.json()["line_name"] == "RER A"
     assert app.state.producer.sent[0][0] == "transit.disruptions"
 
 
