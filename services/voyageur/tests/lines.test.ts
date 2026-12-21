@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupByMode, lineLabel, pushAlert, timeAgo, type Alert } from "../utils/lines";
+import { clock, toggleFavorite, formatWait, groupByMode, lineLabel, minutesUntil, pushAlert, roundelShape, textOn, timeAgo, type Alert } from "../utils/lines";
 
 describe("application voyageur", () => {
   it("regroupe les lignes par mode, triées naturellement, sans TER", () => {
@@ -26,5 +26,41 @@ describe("application voyageur", () => {
     expect(timeAgo(0, 30_000)).toBe("à l'instant");
     expect(timeAgo(0, 5 * 60_000)).toBe("il y a 5 min");
     expect(timeAgo(0, 3 * 3600_000)).toBe("il y a 3 h");
+  });
+});
+
+describe("présentation Voya", () => {
+  it("choisit un texte lisible sur la couleur de la ligne", () => {
+    expect(textOn("FFCD00")).toBe("#15200c"); // jaune du métro 1 : texte sombre
+    expect(textOn("6E1E78")).toBe("#ffffff"); // violet du métro 14 : texte blanc
+    expect(textOn(null)).toBe("#ffffff");
+  });
+
+  it("calcule l'attente, y compris après minuit", () => {
+    expect(minutesUntil("12:10:30", 12 * 3600)).toBe(10);
+    expect(minutesUntil("24:05:00", 23 * 3600 + 58 * 60)).toBe(7);
+    expect(minutesUntil("11:00:00", 12 * 3600)).toBe(0);
+    expect(formatWait(0)).toBe("À quai");
+    expect(formatWait(75)).toBe("1 h 15");
+  });
+
+  it("donne la forme de pastille par mode", () => {
+    expect(roundelShape("metro")).toBe("circle");
+    expect(roundelShape("rail")).toBe("square");
+    expect(roundelShape("tram")).toBe("pill");
+  });
+});
+
+describe("itinéraires et favoris", () => {
+  it("formate l'heure, y compris après minuit", () => {
+    expect(clock(20 * 3600 + 35 * 60)).toBe("20:35");
+    expect(clock(24 * 3600 + 5 * 60)).toBe("00:05");
+  });
+
+  it("ajoute puis retire un trajet favori, sans doublon", () => {
+    const t = { from: "Gare de Lyon", to: "Saint-Lazare" };
+    const once = toggleFavorite([], t);
+    expect(once).toEqual([t]);
+    expect(toggleFavorite(once, { ...t })).toEqual([]);
   });
 });

@@ -98,18 +98,127 @@ class Repository:
                        extract(epoch FROM (now() AT TIME ZONE 'Europe/Paris')::time)::int AS s
             )
             SELECT t.route_id, l.line_ref, l.short_name, l.mode, t.headsign, t.trip_id,
+                   dest.name AS destination,  -- terminus réel (le headsign RER est un code mission)
                    (make_interval(secs => t.departure_s))::text AS departure_time  -- ex. 12:38:50 (25:10:00 après minuit)
             FROM now_paris n
             JOIN ref.timetable t ON t.service_date = n.d AND t.stop_id = %(s)s AND t.departure_s >= n.s
             LEFT JOIN ref.lines l ON l.route_id = t.route_id
+            LEFT JOIN LATERAL (
+                SELECT st.name FROM ref.timetable z JOIN ref.stops st ON st.stop_id = z.stop_id
+                WHERE z.service_date = t.service_date AND z.trip_id = t.trip_id
+                ORDER BY z.stop_sequence DESC LIMIT 1
+            ) dest ON true
             ORDER BY t.departure_s LIMIT %(n)s
         """, {"s": stop_id, "n": limit})
 
+    # --- itinéraires (horaires théoriques GTFS du jour) ---
+    async def journeys(self, origin: str, destination: str, limit: int = 3) -> list[dict]:
+        """Trajets entre deux stations (par nom) : directs, puis avec une correspondance.
+        Correspondance : même nom de station, autre ligne, 3 à 30 min d'attente."""
+        params = {"o": origin, "d": destination, "n": limit}
+        direct = await self._fetch("""
+            WITH n AS (
+                SELECT (now() AT TIME ZONE 'Europe/Paris')::date AS d,
+                       extract(epoch FROM (now() AT TIME ZONE 'Europe/Paris')::time)::int AS s
+            ),
+            o AS (SELECT stop_id FROM ref.stops WHERE name = %(o)s AND location_type = 0),
+            dd AS (SELECT stop_id FROM ref.stops WHERE name = %(d)s AND location_type = 0)
+            SELECT * FROM (
+                -- Une option par ligne : la course qui arrive le plus tôt.
+                SELECT DISTINCT ON (a.route_id)
+                       a.service_date, a.trip_id, a.route_id, a.stop_sequence AS seq_from, b.stop_sequence AS seq_to,
+                       a.departure_s, b.arrival_s
+                FROM n
+                JOIN ref.timetable a ON a.service_date = n.d AND a.departure_s BETWEEN n.s AND n.s + 7200
+                                    AND a.stop_id IN (SELECT stop_id FROM o)
+                JOIN ref.timetable b ON b.service_date = a.service_date AND b.trip_id = a.trip_id
+                                    AND b.stop_sequence > a.stop_sequence AND b.stop_id IN (SELECT stop_id FROM dd)
+                ORDER BY a.route_id, b.arrival_s
+            ) best
+            ORDER BY arrival_s LIMIT %(n)s
+        """, params)
+        options = [{"legs": [dict(r)]} for r in direct]
+        if len(options) < limit:
+            transfers = await self._fetch("""
+                WITH n AS (
+                    SELECT (now() AT TIME ZONE 'Europe/Paris')::date AS d,
+                           extract(epoch FROM (now() AT TIME ZONE 'Europe/Paris')::time)::int AS s
+                ),
+                o AS (SELECT stop_id FROM ref.stops WHERE name = %(o)s AND location_type = 0),
+                dd AS (SELECT stop_id FROM ref.stops WHERE name = %(d)s AND location_type = 0),
+                leg1 AS (
+                    SELECT a.service_date, a.trip_id, a.route_id, a.stop_sequence AS seq_from, a.departure_s,
+                           x.stop_sequence AS seq_to, x.arrival_s, sx.name AS hub
+                    FROM n
+                    JOIN ref.timetable a ON a.service_date = n.d AND a.departure_s BETWEEN n.s AND n.s + 3600
+                                        AND a.stop_id IN (SELECT stop_id FROM o)
+                    JOIN ref.timetable x ON x.service_date = a.service_date AND x.trip_id = a.trip_id
+                                        AND x.stop_sequence > a.stop_sequence
+                    JOIN ref.stops sx ON sx.stop_id = x.stop_id
+                ),
+                leg2 AS (
+                    SELECT z.service_date, z.trip_id, z.route_id, y.stop_sequence AS seq_from, y.departure_s,
+                           z.stop_sequence AS seq_to, z.arrival_s, sy.name AS hub
+                    FROM n
+                    JOIN ref.timetable z ON z.service_date = n.d AND z.arrival_s BETWEEN n.s AND n.s + 10800
+                                        AND z.stop_id IN (SELECT stop_id FROM dd)
+                    JOIN ref.timetable y ON y.service_date = z.service_date AND y.trip_id = z.trip_id
+                                        AND y.stop_sequence < z.stop_sequence
+                    JOIN ref.stops sy ON sy.stop_id = y.stop_id
+                )
+                SELECT DISTINCT ON (l1.route_id, l2.route_id)
+                       l1.service_date, l1.trip_id AS t1, l1.route_id AS r1, l1.seq_from AS f1, l1.seq_to AS e1,
+                       l1.departure_s AS dep1, l1.arrival_s AS arr1,
+                       l2.trip_id AS t2, l2.route_id AS r2, l2.seq_from AS f2, l2.seq_to AS e2,
+                       l2.departure_s AS dep2, l2.arrival_s AS arr2, l1.hub
+                FROM leg1 l1
+                JOIN leg2 l2 ON l2.hub = l1.hub AND l2.route_id <> l1.route_id
+                            AND l2.departure_s BETWEEN l1.arrival_s + 180 AND l1.arrival_s + 1800
+                WHERE l1.hub NOT IN (%(o)s, %(d)s)
+                ORDER BY l1.route_id, l2.route_id, l2.arrival_s
+            """, params)
+            transfers = sorted(transfers, key=lambda r: r["arr2"])[: limit - len(options)]
+            for r in transfers:
+                options.append({"legs": [
+                    {"service_date": r["service_date"], "trip_id": r["t1"], "route_id": r["r1"], "seq_from": r["f1"],
+                     "seq_to": r["e1"], "departure_s": r["dep1"], "arrival_s": r["arr1"]},
+                    {"service_date": r["service_date"], "trip_id": r["t2"], "route_id": r["r2"], "seq_from": r["f2"],
+                     "seq_to": r["e2"], "departure_s": r["dep2"], "arrival_s": r["arr2"]},
+                ]})
+        for option in options:
+            for leg in option["legs"]:
+                leg["stops"] = await self._fetch("""
+                    SELECT st.stop_id, st.name, st.lat, st.lon, z.arrival_s, z.departure_s
+                    FROM ref.timetable z JOIN ref.stops st ON st.stop_id = z.stop_id
+                    WHERE z.service_date = %(d)s AND z.trip_id = %(t)s AND z.stop_sequence BETWEEN %(a)s AND %(b)s
+                    ORDER BY z.stop_sequence
+                """, {"d": leg["service_date"], "t": leg["trip_id"], "a": leg["seq_from"], "b": leg["seq_to"]})
+                meta = await self._fetch("""
+                    SELECT l.line_ref, l.short_name, l.mode, l.color,
+                           (SELECT st.name FROM ref.timetable z JOIN ref.stops st ON st.stop_id = z.stop_id
+                            WHERE z.service_date = %(d)s AND z.trip_id = %(t)s ORDER BY z.stop_sequence DESC LIMIT 1) AS destination
+                    FROM ref.lines l WHERE l.route_id = %(r)s
+                """, {"d": leg["service_date"], "t": leg["trip_id"], "r": leg["route_id"]})
+                leg.update(meta[0] if meta else {"line_ref": None, "short_name": None, "mode": None, "color": None,
+                                                 "destination": None})
+                leg.pop("service_date", None)
+        return options
+
     async def search_stops(self, q: str, limit: int) -> list[dict]:
         return await self._fetch("""
-            SELECT stop_id, name, lat, lon FROM ref.stops
-            WHERE name ILIKE %(q)s AND location_type = 0 ORDER BY name LIMIT %(n)s
-        """, {"q": f"%{q}%", "n": limit})
+            -- Une ligne par station (ses quais regroupés dans stop_ids), seulement celles desservies
+            -- aujourd'hui par le réseau suivi ; insensible aux accents ; nom exact puis préfixe d'abord.
+            SELECT min(s.stop_id) AS stop_id, s.name, avg(s.lat) AS lat, avg(s.lon) AS lon,
+                   array_agg(s.stop_id ORDER BY s.stop_id) AS stop_ids
+            FROM ref.stops s
+            WHERE unaccent(s.name) ILIKE unaccent(%(q)s) AND s.location_type = 0
+              AND EXISTS (SELECT 1 FROM ref.timetable t
+                          WHERE t.service_date = (now() AT TIME ZONE 'Europe/Paris')::date AND t.stop_id = s.stop_id)
+            GROUP BY s.name
+            ORDER BY lower(unaccent(s.name)) = lower(unaccent(%(raw)s)) DESC,
+                     unaccent(s.name) ILIKE unaccent(%(prefix)s) DESC, count(*) DESC, s.name
+            LIMIT %(n)s
+        """, {"q": f"%{q}%", "raw": q, "prefix": f"{q}%", "n": limit})
 
     # --- perturbations ---
     async def disruptions(self, status: str | None, category: str | None, limit: int) -> list[dict]:

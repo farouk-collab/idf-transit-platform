@@ -1,140 +1,559 @@
 <script setup lang="ts">
-import { CATEGORIES, MODE_LABEL, groupByMode, lineLabel, timeAgo, type Line } from "~/utils/lines";
+import {
+  CATEGORIES, MODE_LABEL, STATE_LABEL, STATE_RANK, clock, formatWait, groupByMode, lineLabel, minutesUntil,
+  parisSeconds, timeAgo, toggleFavorite, type FavoriteTrip, type Line, type LineState,
+} from "~/utils/lines";
+import type { Departure, Journey, Stop } from "~/composables/useNetwork";
 
-const { token, user, alerts, connected, restore, loginGithub, loginDev, logout, loadLines, getSubscription,
-        saveSubscription, start } = useAlerts();
-const tab = ref<"alertes" | "lignes">("alertes");
-const lines = ref<Line[]>([]);
-const chosen = ref<string[]>([]);
+type Tab = "itineraire" | "departs" | "trafic" | "favoris";
+type Place = Stop & { ids: string[] };
+
+const { token, user, alerts, connected, restore, loginGithub, loginDev, logout, getSubscription, saveSubscription, start } = useAlerts();
+const { lines, network, disruptions, live, load, searchStops, departures, journeys } = useNetwork();
+
+const tab = ref<Tab>("itineraire");
+const mapMode = ref<"trajet" | "reseau">("trajet");
+const toast = ref("");
+const error = ref("");
+const now = ref(Date.now());
+const drawer = ref(false);
+const picker = ref(false);
+const notifState = ref(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
+
+// --- Ambiance -------------------------------------------------------------------------------------
+const theme = ref("riviera");
+const THEME_NAMES: Record<string, string> = { riviera: "Riviera", minuit: "Minuit", crepuscule: "Crépuscule" };
+watch(theme, (t) => {
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem("neomeo-theme", t);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", getComputedStyle(document.body).backgroundColor);
+});
+
+// --- Recherche de stations (partagée par l'itinéraire et les départs) ------------------------------
+async function findPlaces(q: string): Promise<Place[]> {
+  // L'API renvoie une ligne par station, avec tous ses quais (un identifiant par ligne et par sens).
+  const found = await searchStops(q.trim()).catch(() => []);
+  return found.map((s) => ({ ...s, ids: s.stop_ids ?? [s.stop_id] }));
+}
+async function placeNamed(name: string): Promise<Place | null> {
+  return (await findPlaces(name)).find((p) => p.name === name) ?? null;
+}
+function useAutocomplete() {
+  const text = ref("");
+  const place = ref<Place | null>(null);
+  const results = ref<Place[]>([]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  watch(text, (q) => {
+    clearTimeout(timer);
+    if (q.trim().length < 2 || q === place.value?.name) { results.value = []; return; }
+    timer = setTimeout(async () => { results.value = await findPlaces(q); }, 250);
+  });
+  function choose(p: Place) { place.value = p; text.value = p.name; results.value = []; }
+  return { text, place, results, choose };
+}
+
+// --- Itinéraire ------------------------------------------------------------------------------------
+const from = useAutocomplete();
+const to = useAutocomplete();
+const options = ref<Journey[]>([]);
+const chosen = ref(0);
+const searching = ref(false);
+const showResult = ref(false);
+const journey = computed(() => options.value[chosen.value] ?? null);
+const favorites = ref<FavoriteTrip[]>([]);
+const isFavorite = computed(() => favorites.value.some((f) => f.from === from.text.value && f.to === to.text.value));
+
+function swap() {
+  const [p, t] = [from.place.value, from.text.value];
+  from.place.value = to.place.value; from.text.value = to.text.value;
+  to.place.value = p; to.text.value = t;
+  from.results.value = []; to.results.value = [];
+}
+
+async function searchJourney() {
+  if (from.text.value.trim().length < 2 || to.text.value.trim().length < 2) return;
+  searching.value = true; error.value = "";
+  try {
+    options.value = await journeys(from.text.value.trim(), to.text.value.trim());
+    chosen.value = 0;
+    showResult.value = true;
+    mapMode.value = "trajet";
+    if (!options.value.length) error.value = "Aucun trajet direct ou avec une correspondance dans les deux prochaines heures.";
+  } catch (e) { error.value = String(e); } finally { searching.value = false; }
+}
+
+function toggleFav() {
+  favorites.value = toggleFavorite(favorites.value, { from: from.text.value, to: to.text.value });
+  localStorage.setItem("neomeo-favorites", JSON.stringify(favorites.value));
+  flash(isFavorite.value ? "Trajet ajouté aux favoris" : "Trajet retiré des favoris");
+}
+function removeFav(f: FavoriteTrip) {
+  favorites.value = favorites.value.filter((x) => !(x.from === f.from && x.to === f.to));
+  localStorage.setItem("neomeo-favorites", JSON.stringify(favorites.value));
+}
+async function openFav(f: FavoriteTrip) {
+  tab.value = "itineraire";
+  from.text.value = f.from; from.place.value = null;
+  to.text.value = f.to; to.place.value = null;
+  await nextTick();
+  from.results.value = []; to.results.value = [];
+  await searchJourney();
+}
+const legLabel = (j: Journey) => (j.transfers === 0 ? "Direct" : `${j.transfers} correspondance${j.transfers > 1 ? "s" : ""}`);
+const stopsCount = (j: Journey) => j.legs.reduce((n, l) => n + l.stops.length - 1, 0);
+
+// Prochains départs à la station de départ (aperçu sur l'écran d'itinéraire).
+const originBoards = ref<Departure[]>([]);
+watch(() => from.place.value, async (p) => { originBoards.value = p ? await loadBoards(p) : []; });
+
+// --- Départs --------------------------------------------------------------------------------------
+const station = useAutocomplete();
+const stationBoards = ref<Departure[]>([]);
+watch(() => station.place.value, async (p) => { stationBoards.value = p ? await loadBoards(p) : []; });
+
+async function loadBoards(p: Place): Promise<Departure[]> {
+  const all = await Promise.all(p.ids.slice(0, 8).map((id) => departures(id).catch(() => [] as Departure[])));
+  return all.flat().sort((a, b) => a.departure_time.localeCompare(b.departure_time, "fr", { numeric: true }));
+}
+/** Un panneau par (ligne, direction) : attente du prochain et du suivant. */
+function boardsOf(list: Departure[], max: number) {
+  const nowS = parisSeconds(new Date(now.value));
+  const map = new Map<string, { d: Departure; waits: number[] }>();
+  for (const d of list) {
+    const key = `${d.line_ref}|${d.headsign}`;
+    const entry = map.get(key) ?? { d, waits: [] };
+    entry.waits.push(minutesUntil(d.departure_time, nowS));
+    map.set(key, entry);
+  }
+  return [...map.values()].slice(0, max);
+}
+function seeAllDepartures() {
+  if (from.place.value) station.choose(from.place.value);
+  tab.value = "departs";
+}
+
+// --- Info trafic ----------------------------------------------------------------------------------
+const selected = ref<string | null>(null);
+const modeFilter = ref<"all" | Line["mode"]>("all");
+const visibleLines = computed(() =>
+  lines.value
+    .filter((l) => l.short_name !== "TER" && (modeFilter.value === "all" || l.mode === modeFilter.value))
+    .sort((a, b) => STATE_RANK[(a.state ?? "normal") as LineState] - STATE_RANK[(b.state ?? "normal") as LineState]
+      || a.mode.localeCompare(b.mode) || a.short_name.localeCompare(b.short_name, "fr", { numeric: true })),
+);
+const counts = computed(() => {
+  const c = { interrompu: 0, perturbe: 0, ralenti: 0 } as Record<string, number>;
+  for (const l of lines.value) if (l.state && l.state in c) c[l.state]++;
+  return c;
+});
+const selectedLine = computed(() => lines.value.find((l) => l.line_ref === selected.value) ?? null);
+const lineDisruptions = (ref: string) => disruptions.value.filter((d) => d.line_ref === ref && d.last_status !== "closed").slice(0, 4);
+const stateOf = (l: Line) => (l.state ?? "normal") as LineState;
+const lineOf = (ref: string | null) => lines.value.find((l) => l.line_ref === ref);
+function selectLine(ref: string) {
+  selected.value = selected.value === ref ? null : ref;
+  mapMode.value = selected.value ? "trajet" : "reseau";
+}
+function onMapSelect(ref: string) { tab.value = "trafic"; selected.value = ref; mapMode.value = "trajet"; }
+
+const CATEGORY_TAG: Record<string, string> = {
+  travaux: "Travaux", greve: "Grève", manifestation: "Manifestation", evenement: "Événement",
+  accident_personne: "Accident", colis_suspect: "Bagage abandonné", panne_materiel: "Panne",
+  signalisation: "Signalisation", intemperies: "Intempéries", incident_voyageur: "Incident", malaise_voyageur: "Malaise",
+};
+const STATUS_TAG: Record<string, string> = { announced: "Prévu", open: "En cours", closed: "Terminé" };
+
+// --- Carte : ce qu'elle montre selon l'onglet -------------------------------------------------------
+const mapJourney = computed(() => (tab.value === "itineraire" && showResult.value && journey.value ? journey.value.legs : null));
+const mapSelected = computed(() => (tab.value === "trafic" ? selected.value : null));
+const mapStop = computed(() => (tab.value === "departs" ? station.place.value : null));
+
+// --- Session, lignes suivies et alertes ----------------------------------------------------------
+const followed = ref<string[]>([]);
 const categories = ref<string[]>([]);
 const notifyRecovery = ref(true);
 const devName = ref("");
-const message = ref("");
-const error = ref("");
-const now = ref(Date.now());
-const notifState = ref(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
-const groups = computed(() => groupByMode(lines.value));
+const editLines = ref(false);
 
-async function init() {
+async function initSession() {
+  if (!token.value) return;
   try {
-    lines.value = await loadLines();
-    if (!token.value) return;
     await start();
     const sub = await getSubscription();
-    chosen.value = sub.lines; categories.value = sub.categories; notifyRecovery.value = sub.notifyRecovery;
-    if (!sub.lines.length) tab.value = "lignes";
-  } catch (e) { error.value = String(e); }
+    followed.value = sub.lines; categories.value = sub.categories; notifyRecovery.value = sub.notifyRecovery;
+  } catch (e) {
+    if (!String(e).includes("session expirée")) error.value = String(e); // jeton expiré : session fermée sans bruit
+  }
 }
-
-onMounted(() => { restore(); init(); setInterval(() => { now.value = Date.now(); }, 30_000); });
-
 async function devLogin() {
   if (!devName.value.trim()) return;
-  await loginDev(devName.value.trim());
-  await init();
+  try { await loginDev(devName.value.trim()); await initSession(); } catch (e) { error.value = String(e); }
 }
-
-async function save() {
+async function save(message = "Réglages enregistrés") {
   try {
-    await saveSubscription({ lines: chosen.value, stops: [], categories: categories.value, notifyRecovery: notifyRecovery.value });
-    message.value = `Abonnement enregistré : ${chosen.value.length} ligne(s).`;
-    setTimeout(() => { message.value = ""; }, 4000);
+    await saveSubscription({ lines: followed.value, stops: [], categories: categories.value, notifyRecovery: notifyRecovery.value });
+    flash(`${message} · ${followed.value.length} ligne(s) suivie(s)`);
   } catch (e) { error.value = String(e); }
 }
-
-async function askNotifications() {
-  notifState.value = await Notification.requestPermission();
+async function toggleFollow(ref: string) {
+  if (!token.value) { drawer.value = true; flash("Connecte-toi pour suivre une ligne"); return; }
+  followed.value = followed.value.includes(ref) ? followed.value.filter((x) => x !== ref) : [...followed.value, ref];
+  await save(followed.value.includes(ref) ? "Ligne suivie" : "Ligne retirée");
 }
+async function askNotifications() { notifState.value = await Notification.requestPermission(); }
+function flash(msg: string) { toast.value = msg; setTimeout(() => { toast.value = ""; }, 3500); }
 
-const nameOf = (ref: string) => { const l = lines.value.find((x) => x.line_ref === ref); return l ? lineLabel(l) : ref; };
+onMounted(async () => {
+  theme.value = localStorage.getItem("neomeo-theme") ?? "riviera";
+  document.documentElement.dataset.theme = theme.value;
+  favorites.value = JSON.parse(localStorage.getItem("neomeo-favorites") ?? "null")
+    ?? [{ from: "Gare de Lyon", to: "Saint-Lazare" }, { from: "Gare du Nord", to: "Gare de Lyon" }];
+  restore();
+  try { await load(); } catch (e) { error.value = "API injoignable : " + String(e); }
+  const [a, b] = await Promise.all([placeNamed("Gare de Lyon"), placeNamed("Saint-Lazare")]);
+  if (a && !from.place.value) from.choose(a);
+  if (b && !to.place.value) to.choose(b);
+  await initSession();
+  setInterval(() => { now.value = Date.now(); }, 20_000);
+});
+
+const TABS: { id: Tab; label: string; icon: string }[] = [
+  { id: "itineraire", label: "Itinéraire", icon: "M6 3h7a4 4 0 0 1 0 8H9a4 4 0 0 0 0 8h9M4 3a2 2 0 1 0 0 .01M20 19a2 2 0 1 0 0 .01" },
+  { id: "departs", label: "Départs", icon: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z" },
+  { id: "trafic", label: "Trafic", icon: "M4 20v-4M10 20v-9M16 20V8M22 20V4" },
+  { id: "favoris", label: "Favoris", icon: "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z" },
+];
+const THEME_SWATCH: Record<string, [string, string]> = {
+  riviera: ["#1455dc", "#19b3a6"], minuit: ["#c0fa64", "#9b6bff"], crepuscule: ["#ffad8b", "#d7a6ff"],
+};
 </script>
 
 <template>
-  <div class="page">
-    <header>
-      <h1>IDF Transit <span>mes alertes</span></h1>
-      <div v-if="token" class="who">
-        <span :class="['dot', connected && 'on']" :title="connected ? 'en direct' : 'reconnexion…'" />
-        {{ user }} · <a href="#" @click.prevent="logout">déconnexion</a>
+  <div class="app">
+    <header class="top">
+      <NeomeoLogo />
+      <nav aria-label="Sections">
+        <button v-for="t in TABS" :key="t.id" :class="{ active: tab === t.id }" @click="tab = t.id">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="t.icon" /></svg>
+          <span>{{ t.label }}</span>
+        </button>
+      </nav>
+      <div class="right">
+        <span :class="['live', live && 'on']"><i />{{ live ? "En direct" : "Reconnexion…" }}</span>
+        <button class="theme-btn" aria-label="Changer d'ambiance" @click="picker = true">
+          <span class="swatch"><i :style="{ background: THEME_SWATCH[theme][0] }" /><i :style="{ background: THEME_SWATCH[theme][1] }" /></span>
+          <b>{{ THEME_NAMES[theme] }}</b>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6" /></svg>
+        </button>
+        <button class="round" :aria-label="'Alertes (' + alerts.length + ')'" @click="drawer = !drawer">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>
+          <span v-if="alerts.length" class="dot">{{ alerts.length > 99 ? "99+" : alerts.length }}</span>
+        </button>
+        <button v-if="token" class="round who" :title="'Se déconnecter (' + user + ')'" @click="logout">
+          {{ (user ?? "?").slice(0, 1).toUpperCase() }}
+        </button>
       </div>
     </header>
 
-    <main v-if="!token" class="login card">
-      <h2>Soyez prévenu avant de partir</h2>
-      <p>Travaux, grèves, manifestations, accidents, trafic interrompu : recevez en direct les alertes de <b>vos</b> lignes.</p>
-      <button class="primary" @click="loginGithub">Se connecter avec GitHub</button>
-      <form class="dev" @submit.prevent="devLogin">
-        <input v-model="devName" placeholder="ou un pseudo (mode développement)" maxlength="40">
-        <button>Entrer</button>
-      </form>
-      <p v-if="error" class="error">{{ error }}</p>
-    </main>
-
-    <main v-else>
-      <nav>
-        <button :class="{ active: tab === 'alertes' }" @click="tab = 'alertes'">Mes alertes <b v-if="alerts.length">{{ alerts.length }}</b></button>
-        <button :class="{ active: tab === 'lignes' }" @click="tab = 'lignes'">Mes lignes <b>{{ chosen.length }}</b></button>
-      </nav>
-
-      <section v-if="tab === 'alertes'">
-        <p v-if="notifState === 'default'" class="card hint">
-          Recevoir les alertes même quand l'application est fermée ?
-          <button @click="askNotifications">Activer les notifications</button>
-        </p>
-        <p v-if="!alerts.length" class="card empty">
-          Aucune alerte pour l'instant sur {{ chosen.length ? chosen.map(nameOf).join(", ") : "vos lignes" }}.
-        </p>
-        <article v-for="a in alerts" :key="a.sourceId" :class="['card', 'alert', a.severity, a.kind]">
-          <div class="meta"><span class="line">{{ a.lineName }}</span><time>{{ timeAgo(a.createdAt, now) }}</time></div>
-          <h3>{{ a.title }}</h3>
-          <p>{{ a.message }}</p>
-        </article>
-      </section>
-
-      <section v-else class="card">
-        <div v-for="[mode, ls] in groups" :key="mode" class="group">
-          <h3>{{ MODE_LABEL[mode] }}</h3>
-          <label v-for="l in ls" :key="l.line_ref" class="chip" :style="chosen.includes(l.line_ref) ? { background: `#${l.color ?? '1d2433'}`, color: '#fff' } : {}">
-            <input v-model="chosen" type="checkbox" :value="l.line_ref">{{ l.short_name }}
-          </label>
-        </div>
-        <h3>Types d'alertes <small>(aucun coché = tout)</small></h3>
-        <label v-for="(label, key) in CATEGORIES" :key="key" class="check">
-          <input v-model="categories" type="checkbox" :value="key"> {{ label }}
-        </label>
-        <label class="check"><input v-model="notifyRecovery" type="checkbox"> Me prévenir aussi du retour à la normale</label>
-        <button class="primary" :disabled="chosen.length > 30" @click="save">Enregistrer</button>
-        <p v-if="message" class="ok">{{ message }}</p>
+    <div class="body">
+      <aside class="panel">
         <p v-if="error" class="error">{{ error }}</p>
-      </section>
-    </main>
-    <p class="credit">Ayinde Farouk SALAMI</p>
+
+        <!-- ITINÉRAIRE -->
+        <section v-if="tab === 'itineraire' && !showResult">
+          <HeroCard />
+          <div class="trip" style="margin-top: 18px">
+            <div class="field">
+              <span class="ic"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="7" /></svg></span>
+              <label>Départ<input v-model="from.text.value" placeholder="Une station" autocomplete="off"></label>
+              <ul v-if="from.results.value.length" class="suggest">
+                <li v-for="p in from.results.value" :key="p.stop_id"><button @click="from.choose(p)">{{ p.name }}</button></li>
+              </ul>
+            </div>
+            <div class="field">
+              <span class="ic to"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" /><circle cx="12" cy="10" r="2.5" /></svg></span>
+              <label>Arrivée<input v-model="to.text.value" placeholder="Une station" autocomplete="off" @keyup.enter="searchJourney"></label>
+              <ul v-if="to.results.value.length" class="suggest">
+                <li v-for="p in to.results.value" :key="p.stop_id"><button @click="to.choose(p)">{{ p.name }}</button></li>
+              </ul>
+            </div>
+            <button class="swap" aria-label="Inverser départ et arrivée" @click="swap">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 4v16M7 4L3 8M7 4l4 4M17 20V4M17 20l-4-4M17 20l4-4" /></svg>
+            </button>
+          </div>
+          <div class="opts">
+            <span class="ghost"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg> Partir maintenant</span>
+          </div>
+          <button class="primary" :disabled="searching" @click="searchJourney">
+            {{ searching ? "Recherche…" : "Rechercher" }}
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+          </button>
+
+          <template v-if="from.place.value">
+            <h2>Prochains départs <button class="link" @click="seeAllDepartures">Tout voir →</button></h2>
+            <p class="where"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" /></svg>{{ from.place.value.name }}</p>
+            <ul class="rows">
+              <li v-for="b in boardsOf(originBoards, 3)" :key="b.d.trip_id" class="board">
+                <LineBadge :mode="b.d.mode" :label="b.d.short_name" :color="lineOf(b.d.line_ref)?.color ?? null" />
+                <span class="txt"><strong>{{ b.d.destination ?? b.d.headsign }}</strong><small>{{ lineOf(b.d.line_ref) ? lineLabel(lineOf(b.d.line_ref)!) : b.d.short_name }}</small></span>
+                <span class="wait"><strong>{{ formatWait(b.waits[0]) }}</strong><small v-if="b.waits[1] !== undefined">puis {{ formatWait(b.waits[1]) }}</small></span>
+              </li>
+            </ul>
+          </template>
+
+          <h2>Trajets favoris <button class="link" @click="tab = 'favoris'">Gérer</button></h2>
+          <ul class="favs">
+            <li v-for="f in favorites" :key="f.from + f.to">
+              <button @click="openFav(f)">
+                <span class="icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h7a4 4 0 0 1 0 8H9a4 4 0 0 0 0 8h9" /></svg></span>
+                <span class="txt"><strong>{{ f.from }}</strong><small>Vers {{ f.to }}</small></span>
+              </button>
+            </li>
+            <li v-if="!favorites.length" class="muted">Ajoute un trajet après une recherche.</li>
+          </ul>
+        </section>
+
+        <section v-else-if="tab === 'itineraire'">
+          <button class="back" @click="showResult = false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M11 6l-6 6 6 6" /></svg> Modifier le trajet
+          </button>
+          <template v-if="journey">
+            <p class="big"><strong>{{ journey.duration_min }} min</strong></p>
+            <div v-if="options.length > 1" class="options" style="margin-bottom: 14px">
+              <button v-for="(o, i) in options" :key="i" :class="['option', chosen === i && 'on']" @click="chosen = i">
+                <span class="head"><span>{{ clock(o.departure_s) }} → {{ clock(o.arrival_s) }}</span><span>{{ o.duration_min }} min</span></span>
+                <span class="badges">
+                  <template v-for="(l, k) in o.legs" :key="k">
+                    <span v-if="k" aria-hidden="true">›</span>
+                    <LineBadge :mode="l.mode" :label="l.short_name" :color="l.color" :size="24" />
+                  </template>
+                  <small style="margin-left: auto">{{ legLabel(o) }}</small>
+                </span>
+              </button>
+            </div>
+            <div class="journey">
+              <div class="head"><span>{{ clock(journey.departure_s) }} → {{ clock(journey.arrival_s) }}</span><span>{{ legLabel(journey) }}</span></div>
+              <div class="chipset">
+                <span class="chip2">{{ stopsCount(journey) }} arrêts</span>
+                <span class="chip2">Arrivée à {{ clock(journey.arrival_s) }}</span>
+                <span v-for="(l, k) in journey.legs.filter((x) => lineOf(x.line_ref)?.state && lineOf(x.line_ref)?.state !== 'normal')" :key="'s' + k" :class="['chip2', 'state', lineOf(l.line_ref)?.state]">
+                  {{ lineLabel(lineOf(l.line_ref)!) }} : {{ STATE_LABEL[lineOf(l.line_ref)!.state as LineState].toLowerCase() }}
+                </span>
+              </div>
+              <ul class="timeline">
+                <template v-for="(leg, k) in journey.legs" :key="k">
+                  <li v-if="k" class="walk">Correspondance · {{ Math.max(0, Math.round((leg.departure_s - journey.legs[k - 1].arrival_s) / 60)) }} min d'attente</li>
+                  <template v-for="(s, j) in leg.stops" :key="s.stop_id + j">
+                    <li :style="{ '--leg': leg.color ? '#' + leg.color : undefined }">
+                      <span>{{ s.name }}</span><time>{{ clock(j === 0 ? s.departure_s : s.arrival_s) }}</time>
+                    </li>
+                    <li v-if="j === 0" class="board-on" :style="{ '--leg': leg.color ? '#' + leg.color : undefined }">
+                      <LineBadge :mode="leg.mode" :label="leg.short_name" :color="leg.color" :size="26" /> vers {{ leg.destination }}
+                    </li>
+                  </template>
+                </template>
+              </ul>
+            </div>
+            <p style="margin-top: 16px"><button class="textlink" @click="toggleFav">{{ isFavorite ? "★ Retirer des favoris" : "☆ Ajouter aux favoris" }}</button></p>
+            <p class="note">Horaires théoriques du GTFS IDFM du jour ; l'état des lignes est en direct.</p>
+          </template>
+        </section>
+
+        <!-- DÉPARTS -->
+        <section v-else-if="tab === 'departs'">
+          <h1>Départs</h1>
+          <div class="search">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" /><circle cx="12" cy="10" r="2.5" /></svg>
+            <input v-model="station.text.value" placeholder="Une station : Gare de Lyon, Châtelet…" aria-label="Rechercher une station" autocomplete="off">
+            <ul v-if="station.results.value.length" class="suggest">
+              <li v-for="p in station.results.value" :key="p.stop_id"><button @click="station.choose(p)">{{ p.name }}</button></li>
+            </ul>
+          </div>
+          <template v-if="station.place.value">
+            <h2>Prochains passages</h2>
+            <ul class="rows">
+              <li v-for="b in boardsOf(stationBoards, 10)" :key="b.d.trip_id" class="board">
+                <LineBadge :mode="b.d.mode" :label="b.d.short_name" :color="lineOf(b.d.line_ref)?.color ?? null" />
+                <span class="txt">
+                  <strong>{{ b.d.destination ?? b.d.headsign }}</strong>
+                  <small>
+                    {{ lineOf(b.d.line_ref) ? lineLabel(lineOf(b.d.line_ref)!) : b.d.short_name }}
+                    <template v-if="b.d.mode === 'rail' && b.d.headsign && b.d.headsign !== b.d.destination"> · mission {{ b.d.headsign }}</template>
+                    <template v-if="lineOf(b.d.line_ref)?.state && lineOf(b.d.line_ref)?.state !== 'normal'">
+                      · <span :class="['state', lineOf(b.d.line_ref)?.state]">{{ STATE_LABEL[lineOf(b.d.line_ref)!.state as LineState] }}</span>
+                    </template>
+                  </small>
+                </span>
+                <span class="wait"><strong>{{ formatWait(b.waits[0]) }}</strong><small v-if="b.waits[1] !== undefined">puis {{ formatWait(b.waits[1]) }}</small></span>
+              </li>
+              <li v-if="!stationBoards.length" class="muted">Aucun départ prévu dans les prochaines heures.</li>
+            </ul>
+            <p class="note">Horaires théoriques du GTFS IDFM du jour.</p>
+          </template>
+          <p v-else class="lead">Cherche une station pour voir ses prochains passages, ligne par ligne.</p>
+        </section>
+
+        <!-- TRAFIC -->
+        <section v-else-if="tab === 'trafic'">
+          <h1>Info trafic</h1>
+          <p class="lead">Situation en direct sur {{ lines.length }} lignes, calculée par Flink à partir des passages. Sélectionne une ligne pour suivre son état.</p>
+          <div class="summary">
+            <span class="sum interrompu">{{ counts.interrompu }} interrompue{{ counts.interrompu > 1 ? "s" : "" }}</span>
+            <span class="sum perturbe">{{ counts.perturbe }} perturbée{{ counts.perturbe > 1 ? "s" : "" }}</span>
+            <span class="sum ralenti">{{ counts.ralenti }} ralentie{{ counts.ralenti > 1 ? "s" : "" }}</span>
+          </div>
+          <div class="segmented" role="group" aria-label="Mode de transport">
+            <button v-for="m in (['all', 'metro', 'rail', 'tram'] as const)" :key="m" :class="{ on: modeFilter === m }" @click="modeFilter = m">
+              {{ m === "all" ? "Tout" : m === "metro" ? "Métro" : m === "rail" ? "RER / Train" : "Tram" }}
+            </button>
+          </div>
+          <ul class="rows">
+            <li v-for="l in visibleLines" :key="l.line_ref" :class="{ open: selected === l.line_ref }">
+              <button class="row" @click="selectLine(l.line_ref)">
+                <LineBadge :mode="l.mode" :label="l.short_name" :color="l.color" />
+                <span class="txt"><strong>{{ lineLabel(l) }}</strong><small :class="['state', stateOf(l)]">{{ STATE_LABEL[stateOf(l)] }}</small></span>
+                <span v-if="followed.includes(l.line_ref)" class="star" title="Ligne suivie">★</span>
+                <svg class="arrow" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+              </button>
+              <div v-if="selected === l.line_ref" class="detail">
+                <p v-if="l.reason && stateOf(l) !== 'normal'" class="reason">{{ l.reason }}</p>
+                <article v-for="d in lineDisruptions(l.line_ref)" :key="d.disruption_id" class="incident">
+                  <div class="tags">
+                    <span class="tag">{{ CATEGORY_TAG[d.category] ?? d.category }}</span>
+                    <span :class="['tag', d.last_status]">{{ STATUS_TAG[d.last_status] ?? d.last_status }}</span>
+                  </div>
+                  <p>{{ d.message }}</p>
+                </article>
+                <p v-if="!lineDisruptions(l.line_ref).length && stateOf(l) === 'normal'" class="muted">Aucune perturbation en cours ni annoncée.</p>
+                <button class="ghost" @click="toggleFollow(l.line_ref)">{{ followed.includes(l.line_ref) ? "★ Ligne suivie · ne plus suivre" : "☆ Suivre cette ligne" }}</button>
+              </div>
+            </li>
+          </ul>
+        </section>
+
+        <!-- FAVORIS -->
+        <section v-else>
+          <h1>Mes favoris</h1>
+          <ul class="favs">
+            <li v-for="f in favorites" :key="f.from + f.to">
+              <button @click="openFav(f)">
+                <span class="icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h7a4 4 0 0 1 0 8H9a4 4 0 0 0 0 8h9" /></svg></span>
+                <strong>{{ f.from }} → {{ f.to }}</strong>
+              </button>
+              <button class="x" :aria-label="'Retirer ' + f.from + ' → ' + f.to" @click="removeFav(f)">✕</button>
+            </li>
+            <li v-if="!favorites.length" class="muted">Aucun trajet favori. Ajoute-en un depuis un itinéraire.</li>
+          </ul>
+
+          <h2>Lignes suivies <button v-if="token" class="link" @click="editLines = !editLines">{{ editLines ? "Terminer" : "Modifier" }}</button></h2>
+          <template v-if="!token">
+            <p class="lead">Suis tes lignes pour recevoir en direct les travaux, grèves, manifestations et incidents.</p>
+            <button class="primary" @click="loginGithub">Continuer avec GitHub <span aria-hidden="true">→</span></button>
+            <form class="dev" @submit.prevent="devLogin">
+              <input v-model="devName" placeholder="ou un pseudo (mode développement)" maxlength="40" aria-label="Pseudo">
+              <button class="ghost">Entrer</button>
+            </form>
+          </template>
+          <template v-else-if="!editLines">
+            <div v-if="followed.length" class="chips">
+              <LineBadge v-for="r in followed" :key="r" :mode="lineOf(r)?.mode ?? 'metro'" :label="lineOf(r)?.short_name ?? '?'" :color="lineOf(r)?.color ?? null" :size="34" />
+            </div>
+            <p v-else class="lead">Aucune ligne suivie. Choisis une ligne dans Info trafic, ou « Modifier ».</p>
+          </template>
+          <template v-else>
+            <div v-for="[mode, ls] in groupByMode(lines)" :key="mode">
+              <p class="where" style="margin-top: 14px">{{ MODE_LABEL[mode] }}</p>
+              <div class="chips">
+                <label v-for="l in ls" :key="l.line_ref" :class="['pick', followed.includes(l.line_ref) && 'on']" :title="lineLabel(l)">
+                  <input v-model="followed" type="checkbox" :value="l.line_ref">
+                  <LineBadge :mode="l.mode" :label="l.short_name" :color="l.color" :size="34" />
+                </label>
+              </div>
+            </div>
+            <button class="primary" :disabled="followed.length > 30" @click="save(); editLines = false">Enregistrer <span aria-hidden="true">→</span></button>
+          </template>
+
+          <details v-if="token" class="settings">
+            <summary>Réglages des alertes</summary>
+            <p class="where" style="margin-top: 14px">Types d'alertes (aucun coché = tous)</p>
+            <div class="toggles">
+              <label v-for="(label, key) in CATEGORIES" :key="key" :class="['toggle', categories.includes(key) && 'on']">
+                <input v-model="categories" type="checkbox" :value="key">{{ label }}
+              </label>
+            </div>
+            <label class="check"><input v-model="notifyRecovery" type="checkbox"> Me prévenir aussi du retour à la normale</label>
+            <button v-if="notifState === 'default'" class="ghost" @click="askNotifications">Activer les notifications</button>
+            <button class="primary" @click="save()">Enregistrer <span aria-hidden="true">→</span></button>
+          </details>
+        </section>
+
+        <p class="credit">Ayinde Farouk SALAMI</p>
+      </aside>
+
+      <main class="stage">
+        <ClientOnly>
+          <MapView :network="network" :lines="lines" :selected="mapSelected" :stop="mapStop" :journey="mapJourney" :mode="mapMode" :theme="theme" @select="onMapSelect">
+            <div class="mapmode" role="group" aria-label="Affichage de la carte">
+              <button :class="{ on: mapMode === 'trajet' }" @click="mapMode = 'trajet'">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h7a4 4 0 0 1 0 8H9a4 4 0 0 0 0 8h9" /></svg> Trajet
+              </button>
+              <button :class="{ on: mapMode === 'reseau' }" @click="mapMode = 'reseau'">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" /></svg> Réseau
+              </button>
+            </div>
+            <div v-if="mapJourney && journey" class="card">
+              <span style="display: flex; gap: 4px"><LineBadge v-for="(l, k) in journey.legs" :key="k" :mode="l.mode" :label="l.short_name" :color="l.color" :size="32" /></span>
+              <div>
+                <strong>{{ journey.duration_min }} min · {{ legLabel(journey) }}</strong>
+                <small>{{ clock(journey.departure_s) }} → {{ clock(journey.arrival_s) }}</small>
+              </div>
+            </div>
+            <div v-else-if="selectedLine && tab === 'trafic'" class="card">
+              <LineBadge :mode="selectedLine.mode" :label="selectedLine.short_name" :color="selectedLine.color" :size="36" />
+              <div>
+                <strong>{{ lineLabel(selectedLine) }}</strong>
+                <small :class="['state', stateOf(selectedLine)]">
+                  {{ STATE_LABEL[stateOf(selectedLine)] }}<template v-if="selectedLine.avg_delay_s"> · retard moyen {{ Math.round(selectedLine.avg_delay_s) }} s</template>
+                </small>
+              </div>
+              <button class="follow" :aria-label="followed.includes(selectedLine.line_ref) ? 'Ne plus suivre' : 'Suivre'" @click="toggleFollow(selectedLine.line_ref)">
+                {{ followed.includes(selectedLine.line_ref) ? "★" : "☆" }}
+              </button>
+            </div>
+          </MapView>
+        </ClientOnly>
+      </main>
+    </div>
+
+    <aside v-if="drawer" class="drawer" aria-label="Mes alertes">
+      <h2>Mes alertes <button class="link" @click="drawer = false">Fermer</button></h2>
+      <template v-if="!token">
+        <p class="lead">Connecte-toi pour recevoir en direct les alertes des lignes que tu suis.</p>
+        <button class="primary" @click="loginGithub">Continuer avec GitHub <span aria-hidden="true">→</span></button>
+        <form class="dev" @submit.prevent="devLogin">
+          <input v-model="devName" placeholder="ou un pseudo (mode développement)" maxlength="40" aria-label="Pseudo">
+          <button class="ghost">Entrer</button>
+        </form>
+      </template>
+      <template v-else>
+        <p class="lead">
+          {{ connected ? "Connecté au flux d'alertes." : "Reconnexion au flux d'alertes…" }}
+          <template v-if="!followed.length"> Tu ne suis aucune ligne : <a href="#" @click.prevent="tab = 'favoris'; drawer = false">choisis-en</a>.</template>
+        </p>
+        <ul class="alerts">
+          <li v-for="a in alerts" :key="a.sourceId" :class="['alert', a.severity]">
+            <LineBadge :mode="lineOf(a.lineRef)?.mode ?? 'metro'" :label="lineOf(a.lineRef)?.short_name ?? '?'" :color="lineOf(a.lineRef)?.color ?? null" :size="32" />
+            <div>
+              <header><strong>{{ a.title }}</strong><time>{{ timeAgo(a.createdAt, now) }}</time></header>
+              <p>{{ a.message }}</p>
+            </div>
+          </li>
+          <li v-if="!alerts.length" class="muted">Aucune alerte pour l'instant. Elles arrivent ici en direct.</li>
+        </ul>
+      </template>
+    </aside>
+
+    <ThemePicker v-if="picker" v-model="theme" @close="picker = false" />
+    <div v-if="toast" class="toast" role="status">{{ toast }}</div>
   </div>
 </template>
-
-<style>
-.credit { margin: 18px 0 8px; font-size: 11px; color: #94a3b8; text-align: center; }
-* { box-sizing: border-box; }
-body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f4f5f7; color: #1d2433; }
-.page { max-width: 640px; margin: 0 auto; padding-bottom: 40px; }
-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; background: #1d2433; color: #fff; }
-header h1 { margin: 0; font-size: 18px; } header h1 span { font-weight: 400; opacity: .7; }
-.who { font-size: 13px; } .who a { color: #63e6be; }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #adb5bd; margin-right: 4px; } .dot.on { background: #63e6be; }
-main { padding: 12px; }
-.card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-nav { display: flex; gap: 8px; margin-bottom: 12px; }
-nav button { flex: 1; padding: 10px; border: 0; border-radius: 10px; background: #e9ecef; font: inherit; cursor: pointer; }
-nav button.active { background: #1d2433; color: #fff; } nav b { background: #63e6be; color: #1d2433; border-radius: 10px; padding: 0 7px; margin-left: 4px; font-size: 12px; }
-.alert { border-left: 5px solid #adb5bd; } .alert.major { border-color: #c92a2a; } .alert.minor { border-color: #e3a008; } .alert.info { border-color: #2e9d5b; }
-.alert h3 { margin: 4px 0; font-size: 15px; } .alert p { margin: 0; color: #495057; font-size: 14px; }
-.meta { display: flex; justify-content: space-between; font-size: 12px; color: #6b7280; } .line { font-weight: 700; color: #1d2433; }
-.group h3, section h3 { font-size: 14px; margin: 12px 0 6px; } h3 small { font-weight: 400; color: #6b7280; }
-.chip { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; margin: 3px; padding: 6px 8px; border-radius: 8px; background: #e9ecef; font-weight: 700; cursor: pointer; }
-.chip input { display: none; }
-.check { display: block; padding: 3px 0; font-size: 14px; }
-.primary { width: 100%; margin-top: 14px; padding: 12px; border: 0; border-radius: 10px; background: #1d2433; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
-.login { text-align: center; margin-top: 30px; } .dev { display: flex; gap: 6px; margin-top: 12px; }
-.dev input { flex: 1; padding: 10px; border: 1px solid #ced4da; border-radius: 8px; font: inherit; } .dev button { padding: 10px 14px; border-radius: 8px; border: 0; background: #e9ecef; }
-.hint button { margin-left: 6px; } .empty { color: #6b7280; } .ok { color: #2e9d5b; } .error { color: #c92a2a; }
-</style>

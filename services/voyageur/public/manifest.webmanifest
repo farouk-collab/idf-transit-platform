@@ -1,11 +1,18 @@
 {
-  "name": "IDF Transit — mes alertes",
-  "short_name": "IDF Alertes",
-  "description": "Alertes en direct sur vos lignes de métro, RER et tram.",
+  "name": "Neomeo — itinéraires et trafic en direct",
+  "short_name": "Neomeo",
+  "description": "Itinéraires, prochains départs, trafic en direct et alertes sur vos lignes de métro, RER et tram.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f4f5f7",
-  "theme_color": "#1d2433",
+  "background_color": "#ffffff",
+  "theme_color": "#1455dc",
   "lang": "fr",
-  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
 }

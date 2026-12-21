@@ -1,5 +1,8 @@
 /** Fonctions pures (testées) : noms de lignes, regroupement, présentation des alertes. */
-export interface Line { line_ref: string; short_name: string; mode: "metro" | "rail" | "tram"; color: string | null; state?: string | null }
+export interface Line {
+  line_ref: string; short_name: string; mode: "metro" | "rail" | "tram"; color: string | null;
+  state?: string | null; reason?: string | null; avg_delay_s?: number | null;
+}
 export interface Alert {
   kind: "disruption" | "line_degraded" | "line_recovered" | "stop_skipped";
   lineRef: string; lineName: string; title: string; message: string; category?: string;
@@ -44,4 +47,66 @@ export const CATEGORIES: Record<string, string> = {
 export function pushAlert(list: Alert[], a: Alert): Alert[] {
   if (list.some((x) => x.sourceId === a.sourceId)) return list;
   return [a, ...list].slice(0, 100);
+}
+
+// --- Présentation façon « Voya » -------------------------------------------------------------
+
+export type LineState = "normal" | "ralenti" | "perturbe" | "interrompu";
+
+export const STATE_LABEL: Record<LineState, string> = {
+  normal: "Trafic normal", ralenti: "Trafic ralenti", perturbe: "Trafic perturbé", interrompu: "Trafic interrompu",
+};
+
+/** Gravité pour trier les lignes (les plus touchées d'abord). */
+export const STATE_RANK: Record<LineState, number> = { interrompu: 0, perturbe: 1, ralenti: 2, normal: 3 };
+
+/** Forme de la pastille : rond pour le métro, carré arrondi pour RER/train, pilule pour le tram. */
+export function roundelShape(mode: Line["mode"]): "circle" | "square" | "pill" {
+  return mode === "metro" ? "circle" : mode === "rail" ? "square" : "pill";
+}
+
+/** Couleur de texte lisible (sombre ou blanc) sur la couleur officielle de la ligne. */
+export function textOn(hex: string | null | undefined): string {
+  const h = (hex ?? "").replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(h)) return "#ffffff";
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return luminance > 0.35 ? "#15200c" : "#ffffff";
+}
+
+/** Secondes écoulées depuis minuit, heure de Paris. */
+export function parisSeconds(date = new Date()): number {
+  const parts = new Intl.DateTimeFormat("fr-FR", {
+    timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(date);
+  const v = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  return v("hour") * 3600 + v("minute") * 60 + v("second");
+}
+
+/** Minutes avant un départ GTFS « HH:MM:SS » (peut dépasser 24:00 après minuit). */
+export function minutesUntil(departure: string, nowS: number): number {
+  const [h, m, s] = departure.split(":").map(Number);
+  return Math.max(0, Math.floor((h * 3600 + m * 60 + (s || 0) - nowS) / 60));
+}
+
+export function formatWait(min: number): string {
+  if (min <= 0) return "À quai";
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")}`;
+}
+
+/** « 20:35 » à partir de secondes depuis minuit (au-delà de 24 h après minuit). */
+export function clock(seconds: number): string {
+  const h = Math.floor(seconds / 3600) % 24;
+  const m = Math.floor((seconds % 3600) / 60);
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+export interface FavoriteTrip { from: string; to: string }
+
+/** Ajoute ou retire un trajet favori (sans doublon, 8 au plus, le plus récent en tête). */
+export function toggleFavorite(list: FavoriteTrip[], trip: FavoriteTrip): FavoriteTrip[] {
+  const same = (f: FavoriteTrip) => f.from === trip.from && f.to === trip.to;
+  return list.some(same) ? list.filter((f) => !same(f)) : [trip, ...list].slice(0, 8);
 }

@@ -51,8 +51,10 @@ back-office, API, job Flink.
   - **console d'exploitation React** (Vite, Leaflet, Recharts) : carte du réseau réel colorée par l'état
     Flink en direct (portions interrompues en pointillés, arrêts non desservis), lignes triées par gravité,
     fil des perturbations, impact par type, qualité de détection, ponctualité, déclaration opérateur ;
-  - **application voyageur Nuxt / Vue** (PWA installable, service worker, notifications) : connexion
-    GitHub, choix des lignes et des types d'alertes, alertes en direct ;
+  - **application voyageur « Neomeo » (Nuxt / Vue, PWA)** : itinéraires calculés sur les horaires GTFS du
+    jour (direct ou une correspondance, frise des arrêts heure par heure), prochains départs par station
+    (tous les quais regroupés, vrai terminus des RER), info trafic en direct, trajets favoris, lignes
+    suivies et alertes en direct (connexion GitHub) ; trois ambiances au choix (Riviera, Minuit, Crépuscule) ;
   - **back-office Django** : référentiel GTFS, journal des perturbations filtrable, **annonces planifiées**
     (travaux, grève, manifestation…) publiées en un clic vers le réseau.
 - [x] **E9 — BI** : couche dbt `bi` (vues en français, modèle en étoile) lisible par le seul rôle

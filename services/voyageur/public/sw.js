@@ -1,5 +1,5 @@
 // Service worker minimal : met en cache la coquille de l'application ; les données restent en direct.
-const CACHE = "idf-voyageur-v1";
+const CACHE = "neomeo-v3";
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/manifest.webmanifest", "/icon.svg"])));
   self.skipWaiting();

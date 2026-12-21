@@ -28,6 +28,11 @@ class FakeRepo:
     async def line_name(self, line_ref):
         return {"C01742": "RER A"}.get(line_ref, line_ref)
 
+    async def journeys(self, origin, destination, limit=3):
+        leg = lambda dep, arr: {"line_ref": "C01384", "short_name": "14", "departure_s": dep, "arrival_s": arr,
+                                "stops": [{"name": origin}, {"name": destination}]}
+        return [{"legs": [leg(72000, 72480)]}, {"legs": [leg(72060, 72300), leg(72600, 73200)]}]
+
     async def latest_features(self, line_ref, limit):
         return [{"event_id": "e1", "scheduled_time": "t", "stop_index": 3, "prev_stop_delay_s": 60,
                  "target_delay_s": 75, "disruption_category": "aucune"}]
@@ -149,3 +154,15 @@ def test_live_hub_filters_by_line():
 
 def test_cache_key_is_stable():
     assert Cache.key("x", {"b": 2, "a": 1, "c": None}) == "api:x?a=1&b=2"
+
+
+def test_journeys_summary(client):
+    options = client.get("/journeys", params={"from": "Gare de Lyon", "to": "Saint-Lazare"}).json()
+    assert [o["duration_min"] for o in options] == [8, 19]
+    assert [o["transfers"] for o in options] == [0, 1]
+    assert options[1]["departure_s"] == 72060 and options[1]["arrival_s"] == 73200
+
+
+def test_journeys_rejects_same_station(client):
+    assert client.get("/journeys", params={"from": "Nation", "to": "nation"}).status_code == 422
+

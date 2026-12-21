@@ -1,3 +1,6 @@
+-- Recherche de stations insensible aux accents (« chatelet » trouve « Châtelet »).
+CREATE EXTENSION IF NOT EXISTS unaccent;
+
 -- Référentiel issu du GTFS IDFM (chargé par Dagster) et météo horaire (Open-Meteo).
 -- Idempotent : rejoué par Dagster à chaque exécution.
 CREATE SCHEMA IF NOT EXISTS ref;
@@ -34,6 +37,8 @@ CREATE TABLE IF NOT EXISTS ref.timetable (
 );
 CREATE INDEX IF NOT EXISTS timetable_day_route ON ref.timetable (service_date, route_id);
 CREATE INDEX IF NOT EXISTS timetable_day_stop ON ref.timetable (service_date, stop_id, departure_s);
+-- Terminus d'une course (dernier arrêt) pour l'affichage des départs.
+CREATE INDEX IF NOT EXISTS timetable_trip ON ref.timetable (service_date, trip_id, stop_sequence DESC);
 
 CREATE TABLE IF NOT EXISTS raw.weather_hourly (
     zone            TEXT        NOT NULL,

@@ -151,6 +151,24 @@ async def departures(stop_id: str, limit: int = Query(10, le=50), r: Repository 
 
 
 # --- Perturbations -----------------------------------------------------------------------------------
+@app.get("/journeys", tags=["réseau"])
+async def journeys(origin: str = Query(..., min_length=2, alias="from"), destination: str = Query(..., min_length=2, alias="to"),
+                   r: Repository = Depends(repo), c: Cache = Depends(cache)):
+    """Itinéraires entre deux stations (noms exacts, voir /stops) sur les horaires GTFS du jour :
+    trajets directs puis avec une correspondance, triés par heure d'arrivée."""
+    if origin.strip().lower() == destination.strip().lower():
+        raise HTTPException(status_code=422, detail="départ et arrivée identiques")
+    options = await c.get_or_set(Cache.key("journeys", {"o": origin, "d": destination}),
+                                 lambda: r.journeys(origin, destination), ttl_s=60)
+    for option in options:
+        legs = option["legs"]
+        option["departure_s"] = legs[0]["departure_s"]
+        option["arrival_s"] = legs[-1]["arrival_s"]
+        option["duration_min"] = round((option["arrival_s"] - option["departure_s"]) / 60)
+        option["transfers"] = len(legs) - 1
+    return options
+
+
 @app.get("/disruptions", tags=["perturbations"])
 async def disruptions(status_: Literal["announced", "open", "closed"] | None = Query(None, alias="status"),
                       category: CATEGORIES | None = None, limit: int = Query(50, le=500),
