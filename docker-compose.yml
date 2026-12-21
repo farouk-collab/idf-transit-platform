@@ -211,7 +211,62 @@ services:
       timescaledb:
         condition: service_healthy
 
+  # --- MLOps : suivi des expériences et registre de modèles ---
+  mlflow:
+    build: ./services/mlflow
+    container_name: idf-mlflow
+    ports:
+      - "5501:5000"
+    environment:
+      ADMIN_DSN: postgresql://transit:transit@timescaledb:5432/transit
+      BACKEND_URI: postgresql+psycopg2://transit:transit@timescaledb:5432/mlflow
+    volumes:
+      - mlflow-artifacts:/mlflow/artifacts
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # Entraînement à la demande (docker compose run --rm ml-train) ; Airflow lance la même image.
+  ml-train:
+    build: ./services/ml
+    image: idf-transit-ml-train
+    profiles: ["ml"]
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      PG_SA_DSN: postgresql+psycopg2://transit:transit@timescaledb:5432/transit
+      GIT_PYTHON_REFRESH: quiet
+    depends_on:
+      mlflow:
+        condition: service_healthy
+
+  # Cycle de vie du modèle : réentraînement hebdomadaire.
+  airflow:
+    build: ./orchestration/airflow
+    container_name: idf-airflow
+    entrypoint: ["/bin/bash", "/opt/airflow/entrypoint.sh"]
+    ports:
+      - "8093:8080"
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: idf-transit-dev
+    volumes:
+      - ./orchestration/airflow/dags:/opt/airflow/dags:ro
+      - ./orchestration/airflow/entrypoint.sh:/opt/airflow/entrypoint.sh:ro
+      - airflow-home:/opt/airflow/db
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      - mlflow
+
 volumes:
+  mlflow-artifacts:
+  airflow-home:
   lake-data:
   dagster-home:
   kafka-data:

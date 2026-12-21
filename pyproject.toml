@@ -6,8 +6,8 @@ target-version = "py312"
 select = ["E9", "F", "B", "I"]
 
 [tool.ruff.lint.isort]
-known-local-folder = ["idf_pipelines", "kafka_utils", "reference", "simulator", "prim", "producer", "sink_timescale", "sink_mongo"]
+known-local-folder = ["evaluate", "features", "model", "train", "idf_pipelines", "kafka_utils", "reference", "simulator", "prim", "producer", "sink_timescale", "sink_mongo"]
 
 [tool.pytest.ini_options]
-pythonpath = ["services/ingestion", "orchestration/dagster"]
+pythonpath = ["services/ingestion", "orchestration/dagster", "services/ml"]
 testpaths = ["tests"]

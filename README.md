@@ -25,7 +25,12 @@ des retards par ML**, carte live et alertes voyageurs.
   ponctualité par ligne/heure et par arrêt, **impact de chaque perturbation** comparé au fonctionnement
   normal de la ligne, **synthèse par type** (travaux, grève, manifestation, accident…), **qualité de la
   détection Flink** (rappel, délai, fausses alertes) ; jeu d'entraînement ML sans fuite du futur (testé).
-- [ ] E5 ML/MLflow · E6 FastAPI · E7 alertes Node.js ·
+- [x] **E5 — ML / MLOps** : prédiction du retard d'un train à l'arrêt suivant (scikit-learn,
+  HistGradientBoosting), suivie et versionnée dans **MLflow** (métriques, importance des variables,
+  erreur par type de perturbation, registre de modèles). Le modèle n'est promu « champion » que s'il
+  bat la persistance ET l'ancien champion sur le même test. **Airflow** le réentraîne chaque lundi
+  (vérification des données → entraînement dans un conteneur isolé).
+- [ ] E6 FastAPI · E7 alertes Node.js ·
   E8 fronts React / Nuxt / Django · E9 BI · E10 Kubernetes / AWS / Nginx · E11 vitrine.
 
 ## Perturbations prises en compte
@@ -74,6 +79,24 @@ flowchart LR
 | Fenêtres dégradées sans perturbation en cours (fausses alertes) | **2,5 %** |
 | Retard supplémentaire moyen : accident de personne / colis suspect / signalisation | +222 s / +182 s / +161 s |
 
+### Modèle de retard : résultat honnête
+
+Prédire le retard à l'arrêt suivant est difficile à améliorer : la référence « le retard reste
+celui de l'arrêt précédent » (persistance) est déjà très forte. Le modèle apprend donc **l'écart** à
+cette référence. Sur le test (20 % les plus récents, jamais vus) :
+
+| | Erreur moyenne (MAE) |
+|---|---|
+| Moyenne historique ligne × heure | 38,5 s |
+| Persistance | 10,7 s |
+| **Modèle** | **10,7 s (+0,4 %)** |
+| — pendant un incident de signalisation | 32,9 s contre 35,3 s (**-7 %**) |
+| — pendant un colis suspect | 29,6 s contre 30,3 s (-2 %) |
+| — heures de pointe | 13,3 s contre 13,5 s (-1,5 %) |
+
+Le gain est concentré là où il compte (perturbations, pointe) ; en trafic normal le modèle
+se comporte comme la persistance. Le résultat est reporté tel quel, sans maquillage.
+
 ## Démarrer
 
 ```bash
@@ -83,6 +106,7 @@ docker exec idf-timescaledb psql -U transit -d transit \
   -c "SELECT line_name, count(*), avg(delay_s) FROM raw.passages GROUP BY 1;"
 ```
 
+MLflow : http://localhost:5501 · Airflow : http://localhost:8093 (admin / admin, local) ·
 Flink : http://localhost:8091 · Dagster : http://localhost:3001 (jobs `gtfs_quotidien`, `meteo_horaire`, `archive_quotidienne`) ·
 Kafka UI : http://localhost:8090 · TimescaleDB : `localhost:5434` · MongoDB : `localhost:27018`.
 
