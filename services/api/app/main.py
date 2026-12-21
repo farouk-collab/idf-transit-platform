@@ -1,0 +1,235 @@
+"""API IDF Transit : état du réseau, perturbations, ponctualité, prédiction de retard, flux live.
+
+Lecture publique (cache Redis), écriture et prédiction protégées par JWT :
+  - viewer   : POST /predict
+  - operator : POST /disruptions (déclaration manuelle), POST /admin/model/reload
+"""
+import asyncio
+import json
+import logging
+import time
+from contextlib import asynccontextmanager
+from typing import Literal
+
+import redis.asyncio as redis
+from aiokafka import AIOKafkaProducer
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordRequestForm
+from prometheus_fastapi_instrumentator import Instrumentator
+from pydantic import BaseModel, Field
+
+from app.cache import Cache
+from app.config import settings
+from app.live import LiveHub, kafka_to_hub
+from app.ml import ModelHolder
+from app.repository import Repository
+from app.security import create_token, hash_password, require_role, verify_password
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("api")
+
+CATEGORIES = Literal["travaux", "greve", "manifestation", "evenement", "accident_personne", "colis_suspect",
+                     "panne_materiel", "signalisation", "intemperies", "incident_voyageur", "malaise_voyageur"]
+EFFECTS = Literal["delay", "interrupted", "stations_closed", "reduced_service"]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    repo = Repository(settings.pg_dsn)
+    await repo.open()
+    for username, (password, role) in settings.bootstrap_users.items():
+        await repo.ensure_user(username, hash_password(password), role)
+    redis_client = redis.from_url(settings.redis_url, decode_responses=True)
+    producer = AIOKafkaProducer(bootstrap_servers=settings.kafka_bootstrap)
+    try:
+        await producer.start()
+    except Exception as e:  # noqa: BLE001
+        log.warning("Kafka indisponible pour la déclaration de perturbations : %s", e)
+        producer = None
+    model = ModelHolder(settings.mlflow_uri, settings.model_uri)
+    hub = LiveHub()
+    tasks = [asyncio.create_task(model.load()),
+             asyncio.create_task(kafka_to_hub(settings.kafka_bootstrap, settings.live_topics, hub, redis_client))]
+    app.state.repo, app.state.cache, app.state.model, app.state.hub, app.state.producer = (
+        repo, Cache(redis_client, settings.cache_ttl_s), model, hub, producer)
+    yield
+    for t in tasks:
+        t.cancel()
+    if producer:
+        await producer.stop()
+    await redis_client.aclose()
+    await repo.close()
+
+
+app = FastAPI(title="IDF Transit API", version="1.0.0", lifespan=lifespan,
+              description="Données temps réel des transports d'Île-de-France : état des lignes, perturbations "
+                          "(travaux, grèves, manifestations, accidents…), ponctualité et prédiction de retard.")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
+
+
+def repo(request: Request) -> Repository:
+    return request.app.state.repo
+
+
+def cache(request: Request) -> Cache:
+    return request.app.state.cache
+
+
+# --- Santé et authentification -----------------------------------------------------------------------
+@app.get("/health", tags=["système"])
+async def health(request: Request):
+    m = request.app.state.model
+    c = request.app.state.cache
+    return {"status": "ok", "model_loaded": m.model is not None, "model_run": m.version, "model_error": m.error,
+            "live_clients": len(request.app.state.hub.clients), "cache_hits": c.hits, "cache_misses": c.misses}
+
+
+@app.post("/auth/token", tags=["auth"])
+async def login(form: OAuth2PasswordRequestForm = Depends(), r: Repository = Depends(repo)):
+    user = await r.get_user(form.username)
+    if not user or not verify_password(form.password, user["password_hash"]):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "identifiants incorrects")
+    return {"access_token": create_token(user["username"], user["role"]), "token_type": "bearer",
+            "role": user["role"]}
+
+
+# --- Réseau ------------------------------------------------------------------------------------------
+@app.get("/lines", tags=["réseau"])
+async def lines(mode: Literal["metro", "rail", "tram"] | None = None, r: Repository = Depends(repo),
+                c: Cache = Depends(cache)):
+    """Toutes les lignes structurantes avec leur état courant calculé par Flink."""
+    return await c.get_or_set(Cache.key("lines", {"mode": mode}), lambda: r.lines(mode))
+
+
+@app.get("/lines/{line_ref}/status", tags=["réseau"])
+async def line_status(line_ref: str, limit: int = Query(30, le=500), r: Repository = Depends(repo),
+                      c: Cache = Depends(cache)):
+    rows = await c.get_or_set(Cache.key(f"status/{line_ref}", {"limit": limit}),
+                              lambda: r.line_status_history(line_ref, limit))
+    if not rows:
+        raise HTTPException(404, f"aucun état connu pour la ligne {line_ref}")
+    return {"line_ref": line_ref, "current": rows[0], "history": rows}
+
+
+@app.get("/lines/{line_ref}/punctuality", tags=["réseau"])
+async def punctuality(line_ref: str, hours: int = Query(24, le=24 * 31), r: Repository = Depends(repo),
+                      c: Cache = Depends(cache)):
+    return await c.get_or_set(Cache.key(f"punct/{line_ref}", {"h": hours}), lambda: r.punctuality(line_ref, hours),
+                              ttl_s=300)
+
+
+@app.get("/stops", tags=["réseau"])
+async def stops(q: str = Query(..., min_length=2), limit: int = Query(20, le=100), r: Repository = Depends(repo)):
+    return await r.search_stops(q, limit)
+
+
+@app.get("/stops/{stop_id}/departures", tags=["réseau"])
+async def departures(stop_id: str, limit: int = Query(10, le=50), r: Repository = Depends(repo),
+                     c: Cache = Depends(cache)):
+    """Prochains départs théoriques (GTFS du jour)."""
+    return await c.get_or_set(Cache.key(f"dep/{stop_id}", {"n": limit}), lambda: r.next_departures(stop_id, limit),
+                              ttl_s=30)
+
+
+# --- Perturbations -----------------------------------------------------------------------------------
+@app.get("/disruptions", tags=["perturbations"])
+async def disruptions(status_: Literal["announced", "open", "closed"] | None = Query(None, alias="status"),
+                      category: CATEGORIES | None = None, limit: int = Query(50, le=500),
+                      r: Repository = Depends(repo), c: Cache = Depends(cache)):
+    return await c.get_or_set(Cache.key("dis", {"s": status_, "c": category, "n": limit}),
+                              lambda: r.disruptions(status_, category, limit))
+
+
+@app.get("/disruptions/impact", tags=["perturbations"])
+async def impact(r: Repository = Depends(repo), c: Cache = Depends(cache)):
+    """Impact moyen par type de perturbation (dbt)."""
+    return await c.get_or_set("api:impact", r.category_impact, ttl_s=300)
+
+
+@app.get("/disruptions/detection", tags=["perturbations"])
+async def detection(r: Repository = Depends(repo), c: Cache = Depends(cache)):
+    """Qualité de la détection automatique par Flink : rappel, délai, fausses alertes."""
+    return await c.get_or_set("api:detection", r.detection_summary, ttl_s=300)
+
+
+class DisruptionIn(BaseModel):
+    line_ref: str = Field(examples=["C01742"])
+    category: CATEGORIES
+    effect: EFFECTS
+    message: str = Field(min_length=5, max_length=500)
+    planned: bool = False
+    starts_in_min: int = Field(0, ge=0, le=60 * 24 * 14)
+    duration_min: int = Field(60, ge=5, le=60 * 24 * 7)
+
+
+@app.post("/disruptions", status_code=201, tags=["perturbations"])
+async def declare(body: DisruptionIn, request: Request, user: dict = Depends(require_role("operator"))):
+    """Déclaration manuelle par un opérateur : publiée dans Kafka comme les autres perturbations."""
+    producer = request.app.state.producer
+    if producer is None:
+        raise HTTPException(503, "Kafka indisponible")
+    now = int(time.time() * 1000)
+    start = now + body.starts_in_min * 60_000
+    event = {
+        "type": "disruption", "disruption_id": f"OPS-{body.line_ref}-{now}",
+        "status": "announced" if body.starts_in_min > 0 else "open",
+        "line_ref": body.line_ref, "line_name": body.line_ref, "category": body.category, "cause": body.category,
+        "planned": body.planned, "effect": body.effect, "severity": "major" if body.effect != "delay" else "minor",
+        "service_ratio": None, "message": body.message, "stop_from": None, "stop_to": None,
+        "announced_time": now, "start_time": start, "end_time": start + body.duration_min * 60_000,
+        "event_time": now, "source": f"operateur:{user['sub']}",
+    }
+    await producer.send_and_wait("transit.disruptions", json.dumps(event).encode(), key=body.line_ref.encode())
+    return event
+
+
+# --- Prédiction ------------------------------------------------------------------------------------
+class PredictIn(BaseModel):
+    rows: list[dict] = Field(description="Lignes au format de ml.ml_delay_training (variables du modèle)")
+
+
+@app.post("/predict", tags=["ML"])
+async def predict(body: PredictIn, request: Request, _: dict = Depends(require_role("viewer"))):
+    try:
+        preds = request.app.state.model.predict(body.rows)
+    except RuntimeError as e:
+        raise HTTPException(503, str(e)) from e
+    return {"model_run": request.app.state.model.version, "predicted_delay_s": preds}
+
+
+@app.get("/predict/line/{line_ref}", tags=["ML"])
+async def predict_line(line_ref: str, request: Request, limit: int = Query(5, le=50), r: Repository = Depends(repo),
+                       _: dict = Depends(require_role("viewer"))):
+    """Prédit le retard des derniers passages connus d'une ligne et le compare au retard réel."""
+    rows = await r.latest_features(line_ref, limit)
+    if not rows:
+        raise HTTPException(404, f"pas de données ML pour {line_ref}")
+    try:
+        preds = request.app.state.model.predict(rows)
+    except RuntimeError as e:
+        raise HTTPException(503, str(e)) from e
+    return [{"event_id": row["event_id"], "scheduled_time": row["scheduled_time"], "stop_index": row["stop_index"],
+             "prev_stop_delay_s": row["prev_stop_delay_s"], "predicted_delay_s": p,
+             "actual_delay_s": row["target_delay_s"], "disruption": row["disruption_category"]}
+            for row, p in zip(rows, preds, strict=True)]
+
+
+@app.post("/admin/model/reload", tags=["ML"])
+async def reload_model(request: Request, _: dict = Depends(require_role("operator"))):
+    await request.app.state.model.load()
+    return {"model_run": request.app.state.model.version, "error": request.app.state.model.error}
+
+
+# --- Temps réel ------------------------------------------------------------------------------------
+@app.websocket("/ws/live")
+async def live(ws: WebSocket, lines: str | None = None):
+    """État des lignes, perturbations et alertes d'arrêt en direct. `?lines=C01742,C01371` pour filtrer."""
+    hub = ws.app.state.hub
+    await hub.connect(ws, set(lines.split(",")) if lines else None)
+    try:
+        while True:
+            await ws.receive_text()  # garde la connexion ouverte (ping client)
+    except WebSocketDisconnect:
+        hub.disconnect(ws)

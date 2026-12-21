@@ -30,7 +30,13 @@ des retards par ML**, carte live et alertes voyageurs.
   erreur par type de perturbation, registre de modèles). Le modèle n'est promu « champion » que s'il
   bat la persistance ET l'ancien champion sur le même test. **Airflow** le réentraîne chaque lundi
   (vérification des données → entraînement dans un conteneur isolé).
-- [ ] E6 FastAPI · E7 alertes Node.js ·
+- [x] **E6 — API FastAPI** : état des lignes (Flink), historique et ponctualité (dbt), recherche
+  d'arrêts et prochains départs (GTFS), perturbations et leur impact, qualité de détection,
+  **prédiction de retard** par le modèle champion MLflow, **déclaration de perturbation** par un
+  opérateur (publiée dans Kafka), **WebSocket** `/ws/live` filtrable par ligne et relais Redis pub/sub ;
+  cache **Redis**, authentification **JWT** (rôles lecteur / opérateur, mots de passe bcrypt),
+  métriques **Prometheus** sur `/metrics`. Documentation interactive : `/docs`.
+- [ ] E7 alertes Node.js ·
   E8 fronts React / Nuxt / Django · E9 BI · E10 Kubernetes / AWS / Nginx · E11 vitrine.
 
 ## Perturbations prises en compte
@@ -106,7 +112,7 @@ docker exec idf-timescaledb psql -U transit -d transit \
   -c "SELECT line_name, count(*), avg(delay_s) FROM raw.passages GROUP BY 1;"
 ```
 
-MLflow : http://localhost:5501 · Airflow : http://localhost:8093 (admin / admin, local) ·
+API : http://127.0.0.1:8010/docs · MLflow : http://localhost:5501 · Airflow : http://localhost:8093 (admin / admin, local) ·
 Flink : http://localhost:8091 · Dagster : http://localhost:3001 (jobs `gtfs_quotidien`, `meteo_horaire`, `archive_quotidienne`) ·
 Kafka UI : http://localhost:8090 · TimescaleDB : `localhost:5434` · MongoDB : `localhost:27018`.
 

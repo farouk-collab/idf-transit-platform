@@ -6,8 +6,12 @@ target-version = "py312"
 select = ["E9", "F", "B", "I"]
 
 [tool.ruff.lint.isort]
-known-local-folder = ["evaluate", "features", "model", "train", "idf_pipelines", "kafka_utils", "reference", "simulator", "prim", "producer", "sink_timescale", "sink_mongo"]
+known-local-folder = ["app", "evaluate", "features", "model", "train", "idf_pipelines", "kafka_utils", "reference", "simulator", "prim", "producer", "sink_timescale", "sink_mongo"]
 
 [tool.pytest.ini_options]
-pythonpath = ["services/ingestion", "orchestration/dagster", "services/ml"]
+pythonpath = ["services/ingestion", "orchestration/dagster", "services/ml", "services/api"]
 testpaths = ["tests"]
+
+[tool.ruff.lint.flake8-bugbear]
+# Convention FastAPI : les dépendances s'écrivent dans les valeurs par défaut.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "app.security.require_role"]

@@ -73,7 +73,7 @@ flowchart LR
 - [x] **E3 — Streaming** : job Flink de retards fenêtrés et détection d'incidents.
 - [x] **E4 — dbt** : staging → marts (ponctualité par ligne/arrêt/heure), tests.
 - [x] **E5 — ML** : prédiction de retard, MLflow, évaluation honnête vs référence ; Airflow pour le réentraînement.
-- [ ] **E6 — API** : FastAPI REST + WebSocket, cache Redis, JWT.
+- [x] **E6 — API** : FastAPI REST + WebSocket, cache Redis, JWT.
 - [ ] **E7 — Alertes** : service Node.js/TypeScript, OAuth2, abonnements par ligne.
 - [ ] **E8 — Fronts** : console React, app voyageur Nuxt (PWA), back-office Django.
 - [ ] **E9 — BI** : Metabase + export Power BI.

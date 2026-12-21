@@ -1,0 +1,148 @@
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.cache import Cache
+from app.live import LiveHub
+from app.main import app
+from app.security import create_token, decode_token, hash_password
+
+
+class FakeRepo:
+    def __init__(self):
+        self.calls = 0
+        self.users = {"op": {"username": "op", "password_hash": hash_password("pw"), "role": "operator"},
+                      "vi": {"username": "vi", "password_hash": hash_password("pw"), "role": "viewer"}}
+
+    async def get_user(self, u):
+        return self.users.get(u)
+
+    async def lines(self, mode):
+        self.calls += 1
+        return [{"line_ref": "C01742", "short_name": "A", "mode": "rail", "state": "perturbe"}]
+
+    async def line_status_history(self, line_ref, limit):
+        return [] if line_ref == "INCONNUE" else [{"state": "normal", "window_end": "2026-12-21T10:00:00Z"}]
+
+    async def latest_features(self, line_ref, limit):
+        return [{"event_id": "e1", "scheduled_time": "t", "stop_index": 3, "prev_stop_delay_s": 60,
+                 "target_delay_s": 75, "disruption_category": "aucune"}]
+
+
+class FakeRedis:
+    def __init__(self):
+        self.store = {}
+
+    async def get(self, k):
+        return self.store.get(k)
+
+    async def set(self, k, v, ex=None):
+        self.store[k] = v
+
+
+class FakeModel:
+    version = "run-1"
+    error = None
+    model = object()
+
+    def predict(self, rows):
+        return [r["prev_stop_delay_s"] + 10.0 for r in rows]
+
+
+class FakeProducer:
+    def __init__(self):
+        self.sent = []
+
+    async def send_and_wait(self, topic, value, key=None):
+        self.sent.append((topic, value, key))
+
+
+@pytest.fixture
+def client():
+    app.state.repo = FakeRepo()
+    app.state.cache = Cache(FakeRedis(), 15)
+    app.state.model = FakeModel()
+    app.state.hub = LiveHub()
+    app.state.producer = FakeProducer()
+    return TestClient(app)  # sans « with » : pas de lifespan, donc ni base ni Kafka
+
+
+def token(role):
+    return {"Authorization": f"Bearer {create_token('x', role)}"}
+
+
+def test_health(client):
+    body = client.get("/health").json()
+    assert body["status"] == "ok" and body["model_loaded"]
+
+
+def test_lines_are_cached(client):
+    assert client.get("/lines").json()[0]["state"] == "perturbe"
+    client.get("/lines")
+    assert app.state.repo.calls == 1 and app.state.cache.hits == 1
+
+
+def test_unknown_line_404(client):
+    assert client.get("/lines/INCONNUE/status").status_code == 404
+
+
+def test_login_and_roles(client):
+    assert client.post("/auth/token", data={"username": "op", "password": "faux"}).status_code == 401
+    tok = client.post("/auth/token", data={"username": "vi", "password": "pw"}).json()
+    assert decode_token(tok["access_token"])["role"] == "viewer"
+
+
+def test_declare_disruption_requires_operator(client):
+    body = {"line_ref": "C01742", "category": "greve", "effect": "reduced_service",
+            "message": "Mouvement social : 1 train sur 2", "planned": True, "starts_in_min": 120}
+    assert client.post("/disruptions", json=body).status_code == 401
+    assert client.post("/disruptions", json=body, headers=token("viewer")).status_code == 403
+    r = client.post("/disruptions", json=body, headers=token("operator"))
+    assert r.status_code == 201 and r.json()["status"] == "announced"
+    assert app.state.producer.sent[0][0] == "transit.disruptions"
+
+
+def test_declare_rejects_unknown_category(client):
+    body = {"line_ref": "C01742", "category": "invasion", "effect": "delay", "message": "texte assez long"}
+    assert client.post("/disruptions", json=body, headers=token("operator")).status_code == 422
+
+
+def test_predict(client):
+    assert client.post("/predict", json={"rows": [{"prev_stop_delay_s": 30}]}).status_code == 401
+    r = client.post("/predict", json={"rows": [{"prev_stop_delay_s": 30}]}, headers=token("viewer"))
+    assert r.json()["predicted_delay_s"] == [40.0]
+    line = client.get("/predict/line/C01742", headers=token("viewer")).json()
+    assert line[0]["predicted_delay_s"] == 70.0 and line[0]["actual_delay_s"] == 75
+
+
+def test_expired_token_rejected(client):
+    old = create_token("x", "viewer", ttl_min=-1)
+    assert client.post("/predict", json={"rows": []}, headers={"Authorization": f"Bearer {old}"}).status_code == 401
+
+
+def test_live_hub_filters_by_line():
+    class WS:
+        def __init__(self):
+            self.got = []
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, m):
+            self.got.append(m)
+
+    async def scenario():
+        hub, a, b = LiveHub(), WS(), WS()
+        await hub.connect(a, {"C01742"})
+        await hub.connect(b, None)
+        await hub.broadcast({"type": "line_status", "data": {"line_ref": "C01371"}})
+        await hub.broadcast({"type": "line_status", "data": {"line_ref": "C01742"}})
+        return a.got, b.got
+
+    a_got, b_got = asyncio.run(scenario())
+    assert len(a_got) == 1 and len(b_got) == 2
+
+
+def test_cache_key_is_stable():
+    assert Cache.key("x", {"b": 2, "a": 1, "c": None}) == "api:x?a=1&b=2"
