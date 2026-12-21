@@ -161,3 +161,17 @@ def test_classify_prim_messages():
     assert classify("Chute d'arbre sur les voies") == "intemperies"
     assert classify("Match au Stade de France, forte affluence") == "evenement"
     assert classify("Rien de particulier") == "information"
+
+
+def test_sink_routes_flink_outputs_by_topic():
+    import sink_timescale as st
+
+    assert st.kind("transit.line_status", {"line_ref": "C01371"}) == "line_status"
+    assert st.kind("transit.stop_alerts", {"line_ref": "C01371"}) == "stop_alert"
+    assert st.kind("transit.passages", {"type": "passage"}) == "passage"
+
+
+def test_unplanned_causes_have_realistic_frequencies():
+    sim = Simulator(seed=8, disruption_rate=0.02, planned_rate=0)
+    cats = [e["category"] for e in run(sim, T0, 6 * 3600, step=30) if e["type"] == "disruption"]
+    assert cats.count("incident_voyageur") > cats.count("accident_personne")

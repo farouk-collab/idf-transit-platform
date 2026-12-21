@@ -61,6 +61,10 @@ CATEGORIES: dict[str, dict] = {
                              duration=(5 * MIN, 20 * MIN), extra=(30, 120),
                              text="prise en charge d'un voyageur malade à {a}"),
 }
+# Fréquence relative des causes imprévues (les incidents voyageurs sont bien plus courants
+# que les accidents de personne) ; « intempéries » dépend en plus de la pluie.
+UNPLANNED_WEIGHTS = {"incident_voyageur": 6, "malaise_voyageur": 5, "panne_materiel": 3, "signalisation": 3,
+                     "colis_suspect": 2, "accident_personne": 1, "intemperies": 0.2}
 PLANNED = sorted(k for k, c in CATEGORIES.items() if c["planned"])
 UNPLANNED = sorted(k for k, c in CATEGORIES.items() if not c["planned"])
 
@@ -193,7 +197,7 @@ class Simulator:
             if not any(not d.planned for d in mine):
                 rate = self.disruption_rate * (1 + self.rain_mm)
                 if self._p(rate, elapsed_s):
-                    weights = [(4 * self.rain_mm if c == "intemperies" else 1.0) for c in UNPLANNED]
+                    weights = [UNPLANNED_WEIGHTS[c] + (4 * self.rain_mm if c == "intemperies" else 0) for c in UNPLANNED]
                     cat = self.rng.choices(UNPLANNED, weights=weights)[0]
                     dis = self._new_disruption(line, cat, now_ms, 0)
                     dis.status = "open"

@@ -23,3 +23,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose build
+      - name: Vérifie la présence du job Flink SQL
+        run: grep -q "INSERT INTO line_status" streaming/flink/sql/line_status.sql

@@ -113,6 +113,8 @@ services:
     <<: *ingestion
     container_name: idf-sink-timescale
     command: ["python", "sink_timescale.py"]
+    volumes:
+      - ./db/init:/sql:ro
     depends_on:
       <<: *ingestion-deps
       timescaledb:
@@ -150,6 +152,48 @@ services:
     container_name: idf-dagster-daemon
     ports: []
     command: ["dagster-daemon", "run", "-w", "workspace.yaml"]
+
+  # --- Traitement en flux : Flink (état des lignes, détection d'incidents) ---
+  flink-jobmanager:
+    build: ./streaming/flink
+    container_name: idf-flink-jobmanager
+    command: jobmanager
+    ports:
+      - "8091:8081"
+    environment: &flink-env
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        rest.address: flink-jobmanager
+        taskmanager.numberOfTaskSlots: 4
+        parallelism.default: 2
+        state.checkpoints.dir: file:///tmp/flink-checkpoints
+
+  flink-taskmanager:
+    build: ./streaming/flink
+    container_name: idf-flink-taskmanager
+    command: taskmanager
+    depends_on:
+      - flink-jobmanager
+    environment: *flink-env
+
+  # Soumet le job SQL une fois le cluster prêt (conteneur éphémère).
+  flink-sql-submit:
+    build: ./streaming/flink
+    container_name: idf-flink-submit
+    restart: on-failure
+    depends_on:
+      flink-taskmanager:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+    environment: *flink-env
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        until curl -sf http://flink-jobmanager:8081/overview | grep -q '"taskmanagers":[1-9]'; do sleep 3; done;
+        if curl -s http://flink-jobmanager:8081/jobs/overview | tr '}' '\n' | grep '"idf-line-status"' | grep -q RUNNING;
+        then echo 'job déjà en cours'; exit 0; fi;
+        /opt/flink/bin/sql-client.sh -f /opt/flink/sql/line_status.sql
 
 volumes:
   lake-data:

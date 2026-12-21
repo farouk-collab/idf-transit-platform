@@ -7,7 +7,7 @@ import time
 
 from confluent_kafka.admin import AdminClient, NewTopic
 
-TOPICS = {"transit.passages": 4, "transit.disruptions": 1}
+TOPICS = {"transit.passages": 4, "transit.disruptions": 1, "transit.line_status": 4, "transit.stop_alerts": 1}
 
 
 def ensure_topics(bootstrap: str, topics: dict[str, int] = TOPICS, retries: int = 30) -> None:

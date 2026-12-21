@@ -15,7 +15,12 @@ des retards par ML**, carte live et alertes voyageurs.
 - [x] **E2 — Batch Dagster** : GTFS officiel IDFM (lignes, arrêts, horaires du jour) → `ref.*`,
   parcours réels de toutes les lignes métro / RER / tram pour le simulateur, météo horaire
   Open-Meteo (5 zones) → `raw.weather_hourly`, archive Parquet quotidienne du lac partitionnée par date.
-- [ ] E3 Flink · E4 dbt · E5 ML/MLflow · E6 FastAPI · E7 alertes Node.js ·
+- [x] **E3 — Streaming Flink** : job Flink SQL qui calcule en continu l'état de chaque ligne
+  (fenêtre glissante de 10 min, pas d'une minute : retard moyen, part de trains en retard, arrêts non
+  desservis → `normal` / `ralenti` / `perturbe` / `interrompu`) et repère les arrêts non desservis à
+  répétition. La détection se fait **uniquement à partir des passages**, sans lire les perturbations
+  déclarées ; elle retrouve les accidents, colis suspects et interruptions en cours.
+- [ ] E4 dbt · E5 ML/MLflow · E6 FastAPI · E7 alertes Node.js ·
   E8 fronts React / Nuxt / Django · E9 BI · E10 Kubernetes / AWS / Nginx · E11 vitrine.
 
 ## Perturbations prises en compte
@@ -64,7 +69,7 @@ docker exec idf-timescaledb psql -U transit -d transit \
   -c "SELECT line_name, count(*), avg(delay_s) FROM raw.passages GROUP BY 1;"
 ```
 
-Dagster : http://localhost:3001 (jobs `gtfs_quotidien`, `meteo_horaire`, `archive_quotidienne`) ·
+Flink : http://localhost:8091 · Dagster : http://localhost:3001 (jobs `gtfs_quotidien`, `meteo_horaire`, `archive_quotidienne`) ·
 Kafka UI : http://localhost:8090 · TimescaleDB : `localhost:5434` · MongoDB : `localhost:27018`.
 
 ## Tests

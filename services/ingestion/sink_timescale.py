@@ -13,6 +13,7 @@ import json
 import os
 import signal
 import time
+from pathlib import Path
 
 import psycopg2
 from confluent_kafka import Consumer
@@ -22,6 +23,8 @@ from kafka_utils import ensure_topics
 
 TOPIC = os.getenv("PASSAGES_TOPIC", "transit.passages")
 DIS_TOPIC = os.getenv("DISRUPTIONS_TOPIC", "transit.disruptions")
+STATUS_TOPIC = os.getenv("LINE_STATUS_TOPIC", "transit.line_status")
+ALERTS_TOPIC = os.getenv("STOP_ALERTS_TOPIC", "transit.stop_alerts")
 BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "kafka:9092")
 GROUP = os.getenv("CONSUMER_GROUP", "passages-timescale-sink")
 DSN = os.getenv("PG_DSN", "postgresql://transit:transit@timescaledb:5432/transit")
@@ -61,11 +64,55 @@ DIS_TEMPLATE = (
     "to_timestamp(%(start_time)s/1000.0), to_timestamp(%(end_time)s/1000.0), to_timestamp(%(event_time)s/1000.0))"
 )
 
+STATUS_INSERT = (
+    "INSERT INTO raw.line_status (line_ref, line_name, window_start, window_end, passages, served, skipped, "
+    "avg_delay_s, max_delay_s, late_share, state, reason) VALUES %s ON CONFLICT (line_ref, window_end) DO UPDATE SET "
+    "passages = EXCLUDED.passages, served = EXCLUDED.served, skipped = EXCLUDED.skipped, "
+    "avg_delay_s = EXCLUDED.avg_delay_s, max_delay_s = EXCLUDED.max_delay_s, late_share = EXCLUDED.late_share, "
+    "state = EXCLUDED.state, reason = EXCLUDED.reason"
+)
+STATUS_TEMPLATE = (
+    "(%(line_ref)s, %(line_name)s, to_timestamp(%(window_start)s/1000.0), to_timestamp(%(window_end)s/1000.0), "
+    "%(passages)s, %(served)s, %(skipped)s, %(avg_delay_s)s, %(max_delay_s)s, %(late_share)s, %(state)s, %(reason)s)"
+)
+ALERT_INSERT = (
+    "INSERT INTO raw.stop_alerts (line_ref, line_name, stop_id, stop_name, window_start, window_end, skipped) "
+    "VALUES %s ON CONFLICT (line_ref, stop_id, window_end) DO UPDATE SET skipped = EXCLUDED.skipped"
+)
+ALERT_TEMPLATE = (
+    "(%(line_ref)s, %(line_name)s, %(stop_id)s, %(stop_name)s, to_timestamp(%(window_start)s/1000.0), "
+    "to_timestamp(%(window_end)s/1000.0), %(skipped)s)"
+)
+
+
+def kind(topic: str, event: dict) -> str:
+    """Les sorties Flink n'ont pas de champ `type` : on se fie au topic."""
+    if topic == STATUS_TOPIC:
+        return "line_status"
+    if topic == ALERTS_TOPIC:
+        return "stop_alert"
+    return event["type"]
+
+
+SQL_DIR = Path(os.getenv("SQL_DIR", "/sql"))
+
+
+def apply_schema(conn) -> None:
+    """Rejoue les scripts SQL idempotents : une base créée avant une nouvelle étape reçoit ses tables."""
+    if not SQL_DIR.is_dir():
+        return
+    conn.autocommit = True  # les agrégats continus refusent d'être créés dans une transaction
+    with conn.cursor() as cur:
+        for script in sorted(SQL_DIR.glob("*.sql")):
+            cur.execute(script.read_text(encoding="utf-8"))
+    conn.autocommit = False
+
 
 def connect_pg():
     while _running:
         try:
             conn = psycopg2.connect(DSN)
+            apply_schema(conn)
             conn.autocommit = False
             return conn
         except Exception as e:  # noqa: BLE001
@@ -80,29 +127,41 @@ def main() -> None:
         "bootstrap.servers": BOOTSTRAP, "group.id": GROUP,
         "auto.offset.reset": "earliest", "enable.auto.commit": False,
     })
-    consumer.subscribe([TOPIC, DIS_TOPIC])
+    consumer.subscribe([TOPIC, DIS_TOPIC, STATUS_TOPIC, ALERTS_TOPIC])
     pg = connect_pg()
     buf, last, total = [], time.time(), 0
-    print(f"[sink-ts] écoute « {TOPIC} » et « {DIS_TOPIC} »", flush=True)
+    print(f"[sink-ts] écoute {TOPIC}, {DIS_TOPIC}, {STATUS_TOPIC}, {ALERTS_TOPIC}", flush=True)
     try:
         while _running:
             msg = consumer.poll(1.0)
             if msg is not None and not msg.error():
-                buf.append(json.loads(msg.value()))
+                event = json.loads(msg.value())
+                event["_kind"] = kind(msg.topic(), event)
+                buf.append(event)
             if buf and (len(buf) >= BATCH or time.time() - last >= FLUSH_SEC):
                 try:
-                    passages = [e for e in buf if e["type"] == "passage"]
-                    disruptions = [e for e in buf if e["type"] == "disruption"]
+                    passages = [e for e in buf if e["_kind"] == "passage"]
+                    disruptions = [e for e in buf if e["_kind"] == "disruption"]
+                    # Plusieurs mises à jour d'une même fenêtre dans un lot : on garde la dernière.
+                    statuses = list({(e["line_ref"], e["window_end"]): e for e in buf
+                                     if e["_kind"] == "line_status"}.values())
+                    alerts = list({(e["line_ref"], e["stop_id"], e["window_end"]): e for e in buf
+                                   if e["_kind"] == "stop_alert"}.values())
                     with pg.cursor() as cur:
                         if passages:
                             execute_values(cur, INSERT, passages, template=TEMPLATE)
                         if disruptions:
                             execute_values(cur, DIS_INSERT, disruptions, template=DIS_TEMPLATE)
+                        if statuses:
+                            execute_values(cur, STATUS_INSERT, statuses, template=STATUS_TEMPLATE)
+                        if alerts:
+                            execute_values(cur, ALERT_INSERT, alerts, template=ALERT_TEMPLATE)
                     pg.commit()
                     consumer.commit(asynchronous=False)
                     total += len(buf)
                     print(f"[sink-ts] {total} événements en base (+{len(passages)} passages, "
-                          f"+{len(disruptions)} perturbations)", flush=True)
+                          f"+{len(disruptions)} perturbations, +{len(statuses)} états de ligne, "
+                          f"+{len(alerts)} alertes d'arrêt)", flush=True)
                     buf, last = [], time.time()
                 except Exception as e:  # noqa: BLE001
                     print(f"[sink-ts] erreur d'insertion ({e}) ; rollback + reconnexion", flush=True)
