@@ -1,5 +1,5 @@
 Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-21 15:15 UTC
-Nmap scan report for 192.168.1.112
+Nmap scan report for <IP-réseau-local>
 Host is up (0.0015s latency).
 Not shown: 16 filtered tcp ports (no-response)
 Some closed ports may be reported as filtered due to --defeat-rst-ratelimit
