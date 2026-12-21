@@ -29,7 +29,7 @@ flowchart LR
   GTFS[GTFS statique] --> DAG[Dagster<br/>assets batch]
   METEO[Open-Meteo] --> DAG
   DAG --> TS
-  DAG --> HD[(HDFS / Parquet<br/>archive)]
+  DAG --> HD[(Lac Parquet<br/>partitionné par date)]
   TS --> DBT[dbt marts]
   DBT --> ML[scikit-learn + MLflow<br/>prédiction de retard]
   AF[Airflow<br/>réentraînement hebdo] --> ML
@@ -55,7 +55,7 @@ flowchart LR
 | Redis | cache API + pub/sub des alertes |
 | Power BI, Metabase | tableaux de bord ponctualité (Metabase en conteneur, export Power BI) |
 | ETL / ELT, Airflow, Dagster, dbt | Dagster pour le batch (GTFS, météo), Airflow pour le réentraînement, dbt pour les marts |
-| Kafka, Flink, Hadoop | bus d'événements, calcul de retards en flux (PyFlink), archive HDFS/Parquet |
+| Kafka, Flink | bus d'événements, état des lignes en flux (Flink SQL) ; archive en lac Parquet partitionné (pas de cluster Hadoop/HDFS : non justifié à cette échelle) |
 | Docker, Kubernetes, Git, GitHub Actions, CI/CD | compose en dev, manifests Kustomize, CI lint/tests/build |
 | Prometheus, Grafana, Linux, Bash | métriques de chaque service, scripts d'exploitation |
 | AWS, Render, Vercel | déploiement : S3 (archive), EKS ou EC2 ; front Nuxt sur Vercel |
@@ -69,7 +69,7 @@ flowchart LR
 
 - [x] **E0 — Socle** : dépôt, docker compose, conventions, CI minimale.
 - [x] **E1 — Ingestion temps réel** : producteur (PRIM ou simulateur) → Kafka → TimescaleDB, MongoDB.
-- [x] **E2 — Batch** : Dagster (GTFS statique, météo) + archive Parquet/HDFS.
+- [x] **E2 — Batch** : Dagster (GTFS statique, météo) + archive en lac Parquet.
 - [x] **E3 — Streaming** : job Flink de retards fenêtrés et détection d'incidents.
 - [x] **E4 — dbt** : staging → marts (ponctualité par ligne/arrêt/heure), tests.
 - [x] **E5 — ML** : prédiction de retard, MLflow, évaluation honnête vs référence ; Airflow pour le réentraînement.

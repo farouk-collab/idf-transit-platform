@@ -88,31 +88,66 @@ sur le service, appliqué par le simulateur et reconnu dans les messages PRIM :
 Cycle de vie : `announced` (prévues uniquement) → `open` → `closed`. Chaque passage indique s'il
 a été desservi (`served`) ou supprimé (`skipped`) et quelle perturbation l'explique.
 
-## Architecture (E1)
+## Architecture
 
 ```mermaid
 flowchart LR
-  PRIM[IDFM PRIM<br/>SIRI Lite] --> P[Producteur]
-  SIM[Simulateur<br/>perturbations typées] --> P
-  P --> K1[(transit.passages)]
-  P --> K2[(transit.disruptions)]
-  K1 --> TS[(TimescaleDB<br/>raw.passages<br/>agrégat 5 min)]
-  K2 --> TS2[(TimescaleDB<br/>raw.disruption_events)]
-  K2 --> MG[(MongoDB<br/>disruptions)]
+  PRIM[IDFM PRIM<br/>SIRI Lite] --> P[Producteur Python]
+  SIM[Simulateur<br/>46 lignes réelles] --> P
+  P --> K[(Kafka)]
+  K --> F[Flink SQL<br/>état des lignes, alertes d'arrêt] --> K
+  K --> SK[Sinks] --> TS[(TimescaleDB)]
+  SK --> MG[(MongoDB<br/>perturbations)]
+  GTFS[GTFS IDFM] --> DG[Dagster]
+  METEO[Open-Meteo] --> DG
+  DG --> TS
+  DG --> LAKE[(Lac Parquet)]
+  DG --> DBT[dbt<br/>46 tests] --> TS
+  TS --> ML[scikit-learn<br/>+ MLflow]
+  AF[Airflow<br/>réentraînement hebdo] --> ML
+  TS --> API[FastAPI<br/>REST, WebSocket, JWT]
+  ML --> API
+  API --> R[(Redis<br/>cache + pub/sub)]
+  R --> AL[Alertes Node.js / TS<br/>OAuth2 GitHub]
+  API --> CON[Console React]
+  AL --> VOY[App voyageur Nuxt PWA]
+  TS --> DJ[Back-office Django]
+  DJ --> API
+  TS --> MB[Metabase / Power BI]
+  NG[Nginx HTTPS] --> CON & VOY & API & AL & DJ & MB
+  API & AL & F --> PR[Prometheus] --> GR[Grafana]
 ```
 
 - **Exactement une fois en base** : offsets Kafka validés après l'écriture + insertions idempotentes.
 - **Ordre par ligne** : la clé Kafka est le code de ligne IDFM.
-- **Agrégat continu** TimescaleDB : ponctualité par ligne et par tranche de 5 minutes.
+- **Détection sans tricher** : Flink ne lit que les passages des trains, jamais les perturbations déclarées.
+- **Pas de fuite du futur** dans le jeu d'entraînement ML (test dbt dédié).
 
-## Premiers résultats (4 h simulées, ~98 000 passages, 30 perturbations)
+## Résultats
 
-| Mesure | Valeur |
-|---|---|
-| Interruptions (accident, colis suspect) détectées par Flink | **3 / 3**, en **1,6 min** (médiane) |
-| Petits incidents à effet « retard » détectés | 2 / 14 (leur effet est souvent de quelques secondes) |
-| Fenêtres dégradées sans perturbation en cours (fausses alertes) | **2,5 %** |
-| Retard supplémentaire moyen : accident de personne / colis suspect / signalisation | +222 s / +182 s / +161 s |
+Réseau simulé sur les **46 lignes réelles** (métro, RER, train, tram, VAL), ~700 000 passages,
+93 perturbations. Ponctualité globale (retard ≤ 3 min) : **90,4 %**.
+
+**Impact par type de perturbation** (comparé à la même ligne, à la même heure, hors perturbation) :
+
+| Type | Nature | Effet | Nombre | Durée moy. | Retard en plus |
+|---|---|---|---|---|---|
+| Accident de personne | imprévue | trafic interrompu | 2 | 90 min | +129 s |
+| Bagage abandonné | imprévue | trafic interrompu | 6 | 36 min | +103 s |
+| Signalisation | imprévue | retards | 15 | 55 min | +73 s |
+| Panne de matériel | imprévue | retards | 9 | 38 min | +33 s |
+| Intempéries | imprévue | retards | 2 | 193 min | +15 s |
+| Incident / malaise voyageur | imprévue | retards courts | 45 | 13 min | +1 à +7 s |
+| Travaux | prévue (annoncés ~13 h avant) | trafic interrompu | 2 | 295 min | trains supprimés |
+| Grève | prévue (annoncée ~26 h avant) | service réduit | 5 | 424 min | trains supprimés |
+| Manifestation | prévue | stations fermées | 3 | 256 min | stations sautées |
+
+Pour une grève, des travaux ou une manifestation, l'effet se mesure en trains ou en arrêts
+supprimés, pas en retard : c'est voulu.
+
+**Détection automatique par Flink** (premier essai, 4 h simulées) : interruptions repérées
+**3 / 3** en **1,6 min** (médiane), **2,5 %** de fausses alertes ; les petits incidents
+(quelques secondes d'effet) passent souvent inaperçus (2 / 14).
 
 ### Modèle de retard : résultat honnête
 
@@ -131,6 +166,20 @@ cette référence. Sur le test (20 % les plus récents, jamais vus) :
 
 Le gain est concentré là où il compte (perturbations, pointe) ; en trafic normal le modèle
 se comporte comme la persistance. Le résultat est reporté tel quel, sans maquillage.
+
+## Compétences mobilisées
+
+| Domaine | Outils |
+|---|---|
+| Streaming | Kafka (KRaft), Flink SQL, WebSocket |
+| Batch & orchestration | Dagster, Airflow, dbt, lac Parquet |
+| Bases | TimescaleDB / PostgreSQL, MongoDB, Redis |
+| ML / MLOps | pandas, scikit-learn, MLflow (registre, alias « champion », promotion conditionnelle) |
+| Back-end | FastAPI, Django, Node.js / TypeScript (Express), JWT, OAuth2 |
+| Front-end | React (Vite, Leaflet, Recharts), Vue / Nuxt (PWA) |
+| BI | Metabase provisionné par script, export Power BI + mesures DAX |
+| DevOps | Docker Compose (profils), GitHub Actions, Kubernetes (Kustomize), Terraform AWS, GHCR + Trivy |
+| Exploitation & sécurité | Nginx TLS, Prometheus, Grafana, Nmap, capture réseau |
 
 ## Démarrer
 
@@ -156,11 +205,15 @@ Kafka UI : http://localhost:8090 · TimescaleDB : `localhost:5434` · MongoDB : 
 ## Tests
 
 ```bash
-pip install -r services/ingestion/requirements.txt pytest ruff
-ruff check . && pytest -q
+ruff check . && pytest -q                       # 43 tests Python (simulateur, PRIM, Dagster, ML, API, back-office)
+(cd services/alerts && npm ci && npx vitest run)     # 13 tests : règles d'alerte, OAuth2, anti-rebond
+(cd services/console && npm ci && npx vitest run)    # 2 tests
+(cd services/voyageur && npm ci && npx vitest run)   # 3 tests
+docker compose --profile transform run --rm dbt build   # 46 tests dbt
 ```
 
-Les tests couvrent le simulateur (déterminisme, unicité, effet de chaque type de perturbation,
-annonce avant ouverture) et l'adaptateur PRIM (lecture SIRI Lite, classement des messages).
-L'adaptateur PRIM est testé sur des réponses d'exemple ; il n'a pas encore été branché sur
-l'API réelle (il faut un jeton PRIM).
+La CI GitHub Actions lance tout cela, plus la validation Kubernetes (kubeconform), Terraform
+(`fmt`, `validate`), Nginx (`nginx -t`) et la construction des images.
+
+**Limite connue** : l'adaptateur PRIM est testé sur des réponses d'exemple ; il n'a pas encore été
+branché sur l'API réelle (il faut un jeton PRIM gratuit). Le projet tourne par défaut sur le simulateur.
