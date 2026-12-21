@@ -44,3 +44,13 @@ def test_publish_logs_in_then_posts():
 
     assert publish("http://api", "op", "pw", {"line_ref": "C01742"}, Session()) == "OPS-1"
     assert calls[1][1]["headers"]["Authorization"] == "Bearer t"
+
+
+def test_k8s_schema_sql_matches_db_init():
+    """Les scripts SQL copiés pour le Job de migration Kubernetes ne doivent pas diverger."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    for src in (root / "db" / "init").glob("*.sql"):
+        copy = root / "deploy" / "k8s" / "base" / "sql" / src.name
+        assert copy.read_text(encoding="utf-8") == src.read_text(encoding="utf-8"), src.name

@@ -1,0 +1,40 @@
+# Cluster local (kind, minikube, Docker Desktop) : données dans le cluster, secrets de développement.
+#   kubectl apply -k deploy/k8s/overlays/dev
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../../base]
+components: [../../components/data-in-cluster]
+namespace: idf-transit
+secretGenerator:
+  - name: platform-secrets
+    literals:   # valeurs de DÉVELOPPEMENT uniquement
+      - PG_PASSWORD=transit
+      - PG_DSN=postgresql://transit:transit@timescaledb:5432/transit
+      - PG_SA_DSN=postgresql+psycopg2://transit:transit@timescaledb:5432/transit
+      - MONGO_PASSWORD=transit
+      - MONGO_URI=mongodb://transit:transit@mongodb:27017
+      - JWT_SECRET=dev-secret-change-me
+      - API_OPERATOR_PASSWORD=operateur
+      - API_VIEWER_PASSWORD=lecteur
+      - DJANGO_SECRET_KEY=dev-only-change-me-0123456789-abcdefghijklmnopqrstuvwxyz
+      - GITHUB_CLIENT_ID=
+      - GITHUB_CLIENT_SECRET=
+patches:
+  - target: { kind: Deployment }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target: { kind: Ingress, name: idf-transit }
+    patch: |-
+      - op: remove
+        path: /metadata/annotations/cert-manager.io~1cluster-issuer
+images:
+  - { name: idf-transit-api, newTag: dev }
+  - { name: idf-transit-alerts, newTag: dev }
+  - { name: idf-transit-ingestion, newTag: dev }
+  - { name: idf-transit-console, newTag: dev }
+  - { name: idf-transit-voyageur, newTag: dev }
+  - { name: idf-transit-backoffice, newTag: dev }
+  - { name: idf-transit-dbt, newTag: dev }
+  - { name: idf-transit-ml-train, newTag: dev }

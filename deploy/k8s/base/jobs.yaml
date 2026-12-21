@@ -1,0 +1,73 @@
+# Migrations de schéma (avant chaque déploiement) et tâches planifiées natives Kubernetes :
+# dbt toutes les 15 minutes, réentraînement du modèle chaque lundi.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: schema-migration
+  annotations: { argocd.argoproj.io/hook: PreSync }
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: migrate
+          image: idf-transit-ingestion
+          command: ["python", "-c", "import sink_timescale as s; s.apply_schema(s.psycopg2.connect(s.DSN)); print('schéma à jour')"]
+          env:
+            - { name: PG_DSN, valueFrom: { secretKeyRef: { name: platform-secrets, key: PG_DSN } } }
+            - { name: SQL_DIR, value: /sql }
+          volumeMounts: [{ name: sql, mountPath: /sql }]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      volumes:
+        - name: sql
+          configMap: { name: schema-sql }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: dbt-build }
+spec:
+  schedule: "*/15 * * * *"
+  concurrencyPolicy: Forbid           # jamais deux dbt en parallèle sur les mêmes tables
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: dbt
+              image: idf-transit-dbt
+              args: ["build"]
+              envFrom: [{ configMapRef: { name: platform-config } }]
+              env:
+                - { name: PG_PASSWORD, valueFrom: { secretKeyRef: { name: platform-secrets, key: PG_PASSWORD } } }
+                - { name: HOME, value: /tmp }
+              resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: ml-retrain }
+spec:
+  schedule: "0 3 * * 1"
+  timeZone: Europe/Paris
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: train
+              image: idf-transit-ml-train
+              envFrom: [{ configMapRef: { name: platform-config } }]
+              env:
+                - { name: PG_SA_DSN, valueFrom: { secretKeyRef: { name: platform-secrets, key: PG_SA_DSN } } }
+                - { name: GIT_PYTHON_REFRESH, value: quiet }
+              resources: { requests: { cpu: 500m, memory: 1Gi }, limits: { cpu: "2", memory: 3Gi } }
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }

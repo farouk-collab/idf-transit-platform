@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: idf-transit
+labels:
+  - pairs: { app.kubernetes.io/part-of: idf-transit }
+resources:
+  - namespace.yaml
+  - config.yaml
+  - workloads.yaml
+  - services.yaml
+  - jobs.yaml
+  - scaling.yaml
+  - network.yaml
+  - ingress.yaml
+configMapGenerator:
+  # Scripts SQL du dépôt montés dans le Job de migration.
+  - name: schema-sql
+    files:
+      - sql/001_raw.sql
+      - sql/002_ref.sql
+      - sql/003_streaming.sql
+      - sql/004_bi.sql

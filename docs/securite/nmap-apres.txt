@@ -1,0 +1,10 @@
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-21 15:15 UTC
+Nmap scan report for 192.168.1.112
+Host is up (0.0015s latency).
+Not shown: 16 filtered tcp ports (no-response)
+Some closed ports may be reported as filtered due to --defeat-rst-ratelimit
+PORT     STATE SERVICE
+9080/tcp open  glrpc
+9443/tcp open  tungsten-https
+
+Nmap done: 1 IP address (1 host up) scanned in 14.47 seconds

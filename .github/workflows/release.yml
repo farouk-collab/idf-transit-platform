@@ -1,0 +1,52 @@
+# Livraison : sur un tag de version (git tag v1.0.0 && git push --tags), construit et publie les
+# images sur GitHub Container Registry. Aucun déploiement automatique : la mise en production
+# (kubectl apply -k deploy/k8s/overlays/prod avec le nouveau tag) reste une décision humaine.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { name: api, context: services/api }
+          - { name: alerts, context: services/alerts }
+          - { name: ingestion, context: services/ingestion }
+          - { name: backoffice, context: services/backoffice }
+          - { name: dbt, context: transform/dbt }
+          - { name: ml-train, context: services/ml }
+          - { name: console, context: services/console, args: "VITE_API_URL=https://api.idf.example.org" }
+          - { name: voyageur, context: services/voyageur, args: "NUXT_PUBLIC_API_URL=https://api.idf.example.org\nNUXT_PUBLIC_ALERTS_URL=https://alertes.idf.example.org" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          build-args: ${{ matrix.args }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/idf-transit-${{ matrix.name }}:${{ github.ref_name }}
+            ghcr.io/${{ github.repository_owner }}/idf-transit-${{ matrix.name }}:latest
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      - name: Analyse de vulnérabilités (Trivy)
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          image-ref: ghcr.io/${{ github.repository_owner }}/idf-transit-${{ matrix.name }}:${{ github.ref_name }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"   # rapport visible dans les logs ; à passer à 1 pour bloquer la livraison

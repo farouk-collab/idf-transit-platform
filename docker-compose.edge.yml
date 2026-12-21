@@ -1,0 +1,42 @@
+# Surcouche « production locale » : tout passe par Nginx en HTTPS, les interfaces sont recompilées
+# avec les URL publiques, les services sont durcis.
+#   docker compose -f docker-compose.yml -f docker-compose.edge.yml up -d --build
+# Puis : https://console.idf.localhost:9443 (certificat auto-signé à accepter).
+services:
+  edge:
+    image: nginx:1.27-alpine
+    container_name: idf-edge
+    entrypoint: ["sh", "/entrypoint.sh"]
+    ports:
+      - "9080:80"
+      - "9443:443"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/nginx/entrypoint.sh:/entrypoint.sh:ro
+      - edge-certs:/certs
+    depends_on: [api, alerts]
+
+  api:
+    environment:
+      CORS_ORIGINS: https://console.idf.localhost:9443,https://app.idf.localhost:9443
+  alerts:
+    environment:
+      PUBLIC_URL: https://alertes.idf.localhost:9443
+      FRONT_URL: https://app.idf.localhost:9443
+  console:
+    build:
+      args:
+        VITE_API_URL: https://api.idf.localhost:9443
+  voyageur:
+    build:
+      args:
+        NUXT_PUBLIC_API_URL: https://api.idf.localhost:9443
+        NUXT_PUBLIC_ALERTS_URL: https://alertes.idf.localhost:9443
+  backoffice:
+    environment:
+      DJANGO_SECURE: "true"
+      DJANGO_ALLOWED_HOSTS: admin.idf.localhost
+      DJANGO_CSRF_ORIGINS: https://admin.idf.localhost:9443
+
+volumes:
+  edge-certs:

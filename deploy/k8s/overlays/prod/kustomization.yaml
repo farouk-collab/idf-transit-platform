@@ -1,0 +1,28 @@
+# Production sur AWS (EKS) : données managées (MSK, Timescale Cloud / RDS, ElastiCache, DocumentDB),
+# images publiées sur GHCR par la CI, secrets fournis hors dépôt.
+#   cp secret.env.example secret.env   # puis remplir (ce fichier n'est jamais versionné)
+#   kubectl apply -k deploy/k8s/overlays/prod
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../../base]
+namespace: idf-transit
+secretGenerator:
+  - name: platform-secrets
+    envs: [secret.env]
+configMapGenerator:
+  - name: platform-config
+    behavior: merge
+    literals:
+      - KAFKA_BOOTSTRAP=b-1.idf-msk.xxxxxx.kafka.eu-west-3.amazonaws.com:9094
+      - PG_HOST=idf-transit.xxxxxx.tsdb.cloud.timescale.com
+      - REDIS_URL=rediss://idf-redis.xxxxxx.euw3.cache.amazonaws.com:6379/0
+      - MLFLOW_TRACKING_URI=http://mlflow.mlops.svc.cluster.local:5000
+images:
+  - { name: idf-transit-api, newName: ghcr.io/farouk-collab/idf-transit-api, newTag: v1.0.0 }
+  - { name: idf-transit-alerts, newName: ghcr.io/farouk-collab/idf-transit-alerts, newTag: v1.0.0 }
+  - { name: idf-transit-ingestion, newName: ghcr.io/farouk-collab/idf-transit-ingestion, newTag: v1.0.0 }
+  - { name: idf-transit-console, newName: ghcr.io/farouk-collab/idf-transit-console, newTag: v1.0.0 }
+  - { name: idf-transit-voyageur, newName: ghcr.io/farouk-collab/idf-transit-voyageur, newTag: v1.0.0 }
+  - { name: idf-transit-backoffice, newName: ghcr.io/farouk-collab/idf-transit-backoffice, newTag: v1.0.0 }
+  - { name: idf-transit-dbt, newName: ghcr.io/farouk-collab/idf-transit-dbt, newTag: v1.0.0 }
+  - { name: idf-transit-ml-train, newName: ghcr.io/farouk-collab/idf-transit-ml-train, newTag: v1.0.0 }

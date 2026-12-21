@@ -1,0 +1,135 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: timescaledb, labels: { app: timescaledb, tier: data } }
+spec:
+  serviceName: timescaledb
+  replicas: 1
+  selector: { matchLabels: { app: timescaledb } }
+  template:
+    metadata: { labels: { app: timescaledb, tier: data } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 70, fsGroup: 70, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: timescaledb
+          image: timescale/timescaledb:2.17.2-pg16
+          env:
+            - { name: POSTGRES_USER, value: transit }
+            - { name: POSTGRES_DB, value: transit }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: platform-secrets, key: PG_PASSWORD } } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432, name: pg }]
+          readinessProbe: { exec: { command: ["pg_isready", "-U", "transit"] } }
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+          resources: { requests: { cpu: 250m, memory: 1Gi }, limits: { cpu: "2", memory: 2Gi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 20Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: timescaledb }
+spec: { clusterIP: None, selector: { app: timescaledb }, ports: [{ port: 5432, targetPort: pg }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: kafka, labels: { app: kafka, tier: data } }
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector: { matchLabels: { app: kafka } }
+  template:
+    metadata: { labels: { app: kafka, tier: data } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: kafka
+          image: apache/kafka:3.9.0
+          env:
+            - { name: KAFKA_NODE_ID, value: "1" }
+            - { name: KAFKA_PROCESS_ROLES, value: "broker,controller" }
+            - { name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER }
+            - { name: KAFKA_LISTENERS, value: "PLAINTEXT://:9092,CONTROLLER://:9093" }
+            - { name: KAFKA_ADVERTISED_LISTENERS, value: "PLAINTEXT://kafka:9092" }
+            - { name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT" }
+            - { name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093" }
+            - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1" }
+            - { name: KAFKA_NUM_PARTITIONS, value: "4" }
+            - { name: KAFKA_HEAP_OPTS, value: "-Xms256m -Xmx512m" }
+            - { name: CLUSTER_ID, value: idf-transit-cluster-0001 }
+          ports: [{ containerPort: 9092, name: kafka }]
+          volumeMounts: [{ name: data, mountPath: /var/lib/kafka/data }]
+          resources: { requests: { cpu: 250m, memory: 768Mi }, limits: { cpu: "1", memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 10Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: kafka }
+spec: { selector: { app: kafka }, ports: [{ port: 9092, targetPort: kafka }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: mongodb, labels: { app: mongodb, tier: data } }
+spec:
+  serviceName: mongodb
+  replicas: 1
+  selector: { matchLabels: { app: mongodb } }
+  template:
+    metadata: { labels: { app: mongodb, tier: data } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 999, fsGroup: 999, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: mongodb
+          image: mongo:7.0
+          env:
+            - { name: MONGO_INITDB_ROOT_USERNAME, value: transit }
+            - { name: MONGO_INITDB_ROOT_PASSWORD, valueFrom: { secretKeyRef: { name: platform-secrets, key: MONGO_PASSWORD } } }
+          ports: [{ containerPort: 27017, name: mongo }]
+          volumeMounts: [{ name: data, mountPath: /data/db }]
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: 500m, memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: mongodb }
+spec: { selector: { app: mongodb }, ports: [{ port: 27017, targetPort: mongo }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, labels: { app: redis, tier: data } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis, tier: data } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 999, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          ports: [{ containerPort: 6379, name: redis }]
+          resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { cpu: 250m, memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis }
+spec: { selector: { app: redis }, ports: [{ port: 6379, targetPort: redis }] }
+---
+# Les données ne sont joignables que par les pods de la plateforme (pas depuis l'Ingress).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: data-from-platform }
+spec:
+  podSelector: { matchLabels: { tier: data } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: tier, operator: In, values: [web, ingestion, batch] }] }
+        - podSelector: { matchLabels: { tier: data } }

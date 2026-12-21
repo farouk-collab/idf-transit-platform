@@ -1,0 +1,6 @@
+# Données hébergées dans le cluster (dev, démonstration). En production, on utilise des services
+# managés (voir overlays/prod et docs/deploiement-aws.md) et ce composant n'est pas inclus.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - data.yaml

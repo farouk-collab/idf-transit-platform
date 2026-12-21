@@ -50,7 +50,7 @@ async def lifespan(app: FastAPI):
         producer = None
     model = ModelHolder(settings.mlflow_uri, settings.model_uri)
     hub = LiveHub()
-    tasks = [asyncio.create_task(model.load()),
+    tasks = [asyncio.create_task(model.keep_loaded()),
              asyncio.create_task(kafka_to_hub(settings.kafka_bootstrap, settings.live_topics, hub, redis_client))]
     app.state.repo, app.state.cache, app.state.model, app.state.hub, app.state.producer = (
         repo, Cache(redis_client, settings.cache_ttl_s), model, hub, producer)
@@ -66,7 +66,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="IDF Transit API", version="1.0.0", lifespan=lifespan,
               description="Données temps réel des transports d'Île-de-France : état des lignes, perturbations "
                           "(travaux, grèves, manifestations, accidents…), ponctualité et prédiction de retard.")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins),
+                   allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
 
 

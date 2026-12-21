@@ -77,5 +77,5 @@ flowchart LR
 - [x] **E7 — Alertes** : service Node.js/TypeScript, OAuth2, abonnements par ligne.
 - [x] **E8 — Fronts** : console React, app voyageur Nuxt (PWA), back-office Django.
 - [x] **E9 — BI** : Metabase + export Power BI.
-- [ ] **E10 — Prod** : Nginx TLS, Kubernetes (Kustomize), Prometheus/Grafana, déploiement AWS, doc sécurité.
+- [x] **E10 — Prod** : Nginx TLS, Kubernetes (Kustomize), Prometheus/Grafana, déploiement AWS, doc sécurité.
 - [ ] **E11 — Vitrine** : README, vidéo de démo, ajout au CV et au portfolio.

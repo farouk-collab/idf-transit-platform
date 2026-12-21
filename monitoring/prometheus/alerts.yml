@@ -1,0 +1,39 @@
+groups:
+  - name: idf-transit
+    rules:
+      - alert: ServiceInjoignable
+        expr: up == 0
+        for: 2m
+        labels: { severity: critique }
+        annotations:
+          summary: "{{ $labels.job }} ne répond plus"
+      - alert: ApiErreurs5xx
+        expr: sum(rate(http_requests_total{job="api",status="5xx"}[5m])) / sum(rate(http_requests_total{job="api"}[5m])) > 0.05
+        for: 5m
+        labels: { severity: haute }
+        annotations:
+          summary: "Plus de 5 % d'erreurs serveur sur l'API"
+      - alert: ApiLente
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="api"}[5m]))) > 1
+        for: 10m
+        labels: { severity: moyenne }
+        annotations:
+          summary: "95e centile de latence de l'API au-dessus d'1 s"
+      - alert: FlinkJobArrete
+        expr: absent(flink_jobmanager_numRunningJobs) or flink_jobmanager_numRunningJobs < 1
+        for: 3m
+        labels: { severity: critique }
+        annotations:
+          summary: "Le job Flink de détection d'incidents ne tourne pas"
+      - alert: IngestionArretee
+        expr: rate(flink_taskmanager_job_task_operator_numRecordsIn[5m]) == 0
+        for: 10m
+        labels: { severity: haute }
+        annotations:
+          summary: "Flink ne reçoit plus de passages : producteur ou Kafka arrêté ?"
+      - alert: BaseConnexionsSaturees
+        expr: sum(pg_stat_activity_count) > 80
+        for: 5m
+        labels: { severity: moyenne }
+        annotations:
+          summary: "Plus de 80 connexions PostgreSQL ouvertes"

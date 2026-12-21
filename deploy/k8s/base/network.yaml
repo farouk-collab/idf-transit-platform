@@ -1,0 +1,30 @@
+# Zéro confiance par défaut : aucun pod ne reçoit de trafic sauf autorisation explicite.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-ingress }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Les interfaces web ne sont joignables que depuis le contrôleur Ingress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: web-from-ingress }
+spec:
+  podSelector: { matchLabels: { tier: web } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
+---
+# Le back-office appelle l'API ; Prometheus (namespace monitoring) lit les métriques.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: api-internal }
+spec:
+  podSelector: { matchLabels: { app: api } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: backoffice } } }]
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } } }]
+      ports: [{ port: 8000 }]

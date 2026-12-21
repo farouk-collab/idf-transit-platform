@@ -1,6 +1,22 @@
-# IDF Transit Platform — stack de développement.
-# E1 : ingestion temps réel (PRIM ou simulateur → Kafka → TimescaleDB + MongoDB).
-# Les étapes suivantes (Dagster, Flink, dbt, ML, API, fronts, monitoring) s'ajoutent ici.
+# IDF Transit Platform — pile de développement, modulaire.
+#
+# Socle (toujours démarré, ~3 Go) : Kafka, TimescaleDB, MongoDB, Redis, ingestion, API, alertes.
+# Blocs optionnels (profils), à combiner selon la mémoire disponible :
+#   streaming  Flink (état des lignes, détection d'incidents)
+#   batch      Dagster (GTFS, météo, dbt, exports)
+#   ml         MLflow, Airflow, entraînement
+#   ui         console React, application voyageur, back-office Django
+#   bi         Metabase
+#   monitoring Prometheus, Grafana
+#   tools      Kafka UI
+#   transform  dbt à la demande
+# Exemples :
+#   docker compose up -d                                         # socle
+#   docker compose --profile streaming --profile ui up -d        # démo temps réel
+#   COMPOSE_PROFILES=streaming,batch,ml,ui,bi,monitoring docker compose up -d   # tout (≥ 12 Go libres)
+#
+# Tous les ports sont publiés sur 127.0.0.1 uniquement : rien n'est joignable depuis le réseau local
+# (constat de l'audit Nmap, docs/securite/audit.md). En « production locale », seul Nginx est exposé.
 
 name: idf-transit
 
@@ -21,7 +37,7 @@ services:
     image: apache/kafka:3.9.0
     container_name: idf-kafka
     ports:
-      - "29092:29092"
+      - "127.0.0.1:29092:29092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -38,6 +54,8 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       KAFKA_NUM_PARTITIONS: 4
       CLUSTER_ID: idf-transit-cluster-0001
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    mem_limit: 1g
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
@@ -50,11 +68,12 @@ services:
   kafka-ui:
     image: provectuslabs/kafka-ui:v0.7.2
     container_name: idf-kafka-ui
+    profiles: ["tools"]
     depends_on:
       kafka:
         condition: service_healthy
     ports:
-      - "8090:8080"
+      - "127.0.0.1:8090:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: idf-transit
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
@@ -64,7 +83,7 @@ services:
     image: timescale/timescaledb:2.17.2-pg16
     container_name: idf-timescaledb
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     environment:
       POSTGRES_USER: transit
       POSTGRES_PASSWORD: transit
@@ -83,7 +102,7 @@ services:
     image: mongo:7.0
     container_name: idf-mongodb
     ports:
-      - "27018:27017"
+      - "127.0.0.1:27018:27017"
     environment:
       MONGO_INITDB_ROOT_USERNAME: transit
       MONGO_INITDB_ROOT_PASSWORD: transit
@@ -136,8 +155,9 @@ services:
       context: .
       dockerfile: orchestration/dagster/Dockerfile
     container_name: idf-dagster
+    profiles: ["batch"]
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     environment: &dagster-env
       PG_DSN: postgresql://transit:transit@timescaledb:5432/transit
       DATA_DIR: /data
@@ -154,6 +174,7 @@ services:
   dagster-daemon:
     <<: *dagster
     container_name: idf-dagster-daemon
+    profiles: ["batch"]
     ports: []
     command: ["dagster-daemon", "run", "-w", "workspace.yaml"]
 
@@ -161,9 +182,10 @@ services:
   flink-jobmanager:
     build: ./streaming/flink
     container_name: idf-flink-jobmanager
+    profiles: ["streaming"]
     command: jobmanager
     ports:
-      - "8091:8081"
+      - "127.0.0.1:8091:8081"
     environment: &flink-env
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
@@ -171,10 +193,15 @@ services:
         taskmanager.numberOfTaskSlots: 4
         parallelism.default: 2
         state.checkpoints.dir: file:///tmp/flink-checkpoints
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: 9249
+        jobmanager.memory.process.size: 1024m
+        taskmanager.memory.process.size: 1536m
 
   flink-taskmanager:
     build: ./streaming/flink
     container_name: idf-flink-taskmanager
+    profiles: ["streaming"]
     command: taskmanager
     depends_on:
       - flink-jobmanager
@@ -184,6 +211,7 @@ services:
   flink-sql-submit:
     build: ./streaming/flink
     container_name: idf-flink-submit
+    profiles: ["streaming"]
     restart: unless-stopped
     depends_on:
       flink-taskmanager:
@@ -211,7 +239,7 @@ services:
     image: redis:7.4-alpine
     container_name: idf-redis
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -224,7 +252,7 @@ services:
     container_name: idf-api
     restart: unless-stopped
     ports:
-      - "8010:8000"
+      - "127.0.0.1:8010:8000"
     environment:
       PG_DSN: postgresql://transit:transit@timescaledb:5432/transit
       REDIS_URL: redis://redis:6379/0
@@ -240,8 +268,6 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
-      mlflow:
-        condition: service_healthy
 
   # --- Alertes voyageurs (Node.js / TypeScript) : abonnements, OAuth2 GitHub, WebSocket ---
   alerts:
@@ -249,7 +275,7 @@ services:
     container_name: idf-alerts
     restart: unless-stopped
     ports:
-      - "8020:8020"
+      - "127.0.0.1:8020:8020"
     environment:
       MONGO_URI: mongodb://transit:transit@mongodb:27017
       REDIS_URL: redis://redis:6379/0
@@ -272,8 +298,9 @@ services:
       args:
         VITE_API_URL: http://127.0.0.1:8010
     container_name: idf-console
+    profiles: ["ui"]
     ports:
-      - "8030:80"
+      - "127.0.0.1:8030:8080"
     depends_on:
       - api
 
@@ -284,16 +311,18 @@ services:
         NUXT_PUBLIC_API_URL: http://127.0.0.1:8010
         NUXT_PUBLIC_ALERTS_URL: http://127.0.0.1:8020
     container_name: idf-voyageur
+    profiles: ["ui"]
     ports:
-      - "8040:80"
+      - "127.0.0.1:8040:8080"
     depends_on:
       - alerts
 
   backoffice:         # Django admin : référentiel, journal des perturbations, annonces planifiées
     build: ./services/backoffice
     container_name: idf-backoffice
+    profiles: ["ui"]
     ports:
-      - "8050:8000"
+      - "127.0.0.1:8050:8000"
     environment:
       PG_HOST: timescaledb
       API_URL: http://api:8000
@@ -311,13 +340,16 @@ services:
   metabase:
     image: metabase/metabase:v0.52.4
     container_name: idf-metabase
+    profiles: ["bi"]
     ports:
-      - "3002:3000"
+      - "127.0.0.1:3002:3000"
     environment:
       MB_DB_FILE: /metabase-data/metabase.db
       MB_ANON_TRACKING_ENABLED: "false"
       MB_CHECK_FOR_UPDATES: "false"
+      JAVA_OPTS: "-Xmx1g"
       JAVA_TIMEZONE: Europe/Paris
+    mem_limit: 1536m
     volumes:
       - metabase-data:/metabase-data
     depends_on:
@@ -328,6 +360,7 @@ services:
   metabase-provision:
     build: ./bi/metabase
     container_name: idf-metabase-provision
+    profiles: ["bi"]
     restart: "no"
     environment:
       MB_URL: http://metabase:3000
@@ -336,12 +369,52 @@ services:
     depends_on:
       - metabase
 
+  # --- Surveillance : Prometheus (métriques + règles d'alerte) et Grafana ---
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    container_name: idf-prometheus
+    profiles: ["monitoring"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=15d"]
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    container_name: idf-postgres-exporter
+    profiles: ["monitoring"]
+    environment:
+      DATA_SOURCE_NAME: postgresql://transit:transit@timescaledb:5432/transit?sslmode=disable
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: idf-grafana
+    profiles: ["monitoring"]
+    ports:
+      - "127.0.0.1:3003:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DEFAULT_LOCALE: fr-FR
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus]
+
   # --- MLOps : suivi des expériences et registre de modèles ---
   mlflow:
     build: ./services/mlflow
     container_name: idf-mlflow
+    profiles: ["ml"]
     ports:
-      - "5501:5000"
+      - "127.0.0.1:5501:5000"
     environment:
       ADMIN_DSN: postgresql://transit:transit@timescaledb:5432/transit
       BACKEND_URI: postgresql+psycopg2://transit:transit@timescaledb:5432/mlflow
@@ -374,9 +447,10 @@ services:
   airflow:
     build: ./orchestration/airflow
     container_name: idf-airflow
+    profiles: ["ml"]
     entrypoint: ["/bin/bash", "/opt/airflow/entrypoint.sh"]
     ports:
-      - "8093:8080"
+      - "127.0.0.1:8093:8080"
     environment:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
@@ -390,6 +464,8 @@ services:
       - mlflow
 
 volumes:
+  prometheus-data:
+  grafana-data:
   sim-state:
   metabase-data:
   mlflow-artifacts:

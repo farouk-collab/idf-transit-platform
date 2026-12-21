@@ -1,0 +1,19 @@
+# Configuration non secrète partagée (les adresses des données sont surchargées en prod).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-config
+data:
+  KAFKA_BOOTSTRAP: kafka:9092
+  PG_HOST: timescaledb
+  PG_DB: transit
+  REDIS_URL: redis://redis:6379/0
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  CORS_ORIGINS: https://console.idf.example.org,https://app.idf.example.org
+  PUBLIC_URL: https://alertes.idf.example.org
+  FRONT_URL: https://app.idf.example.org
+  API_URL: http://api:8000
+  DJANGO_SECURE: "true"
+  DJANGO_ALLOWED_HOSTS: admin.idf.example.org
+  DJANGO_CSRF_ORIGINS: https://admin.idf.example.org
+  ALERTS_DEV_LOGIN: "false"

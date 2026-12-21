@@ -1,0 +1,201 @@
+# Services applicatifs. Toutes les images tournent sans root, sans privilège, système de fichiers
+# en lecture seule quand c'est possible ; ressources demandées et limitées.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: { app: api, tier: web }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata:
+      labels: { app: api, tier: web }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8000" }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: api
+          image: idf-transit-api
+          ports: [{ containerPort: 8000, name: http }]
+          envFrom: [{ configMapRef: { name: platform-config } }]
+          env:
+            - { name: PG_DSN, valueFrom: { secretKeyRef: { name: platform-secrets, key: PG_DSN } } }
+            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: platform-secrets, key: JWT_SECRET } } }
+            - { name: API_OPERATOR_PASSWORD, valueFrom: { secretKeyRef: { name: platform-secrets, key: API_OPERATOR_PASSWORD } } }
+            - { name: API_VIEWER_PASSWORD, valueFrom: { secretKeyRef: { name: platform-secrets, key: API_VIEWER_PASSWORD } } }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /health, port: http }, initialDelaySeconds: 30, periodSeconds: 20 }
+          resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { cpu: "1", memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alerts
+  labels: { app: alerts, tier: web }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: alerts } }
+  template:
+    metadata:
+      labels: { app: alerts, tier: web }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8020" }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: alerts
+          image: idf-transit-alerts
+          ports: [{ containerPort: 8020, name: http }]
+          envFrom: [{ configMapRef: { name: platform-config } }]
+          env:
+            - { name: MONGO_URI, valueFrom: { secretKeyRef: { name: platform-secrets, key: MONGO_URI } } }
+            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: platform-secrets, key: JWT_SECRET } } }
+            - { name: GITHUB_CLIENT_ID, valueFrom: { secretKeyRef: { name: platform-secrets, key: GITHUB_CLIENT_ID } } }
+            - { name: GITHUB_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: platform-secrets, key: GITHUB_CLIENT_SECRET } } }
+          readinessProbe: { httpGet: { path: /health, port: http } }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { cpu: 500m, memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: producer
+  labels: { app: producer, tier: ingestion }
+spec:
+  replicas: 1          # une seule source : le simulateur garde un état (ou interroge PRIM)
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: producer } }
+  template:
+    metadata: { labels: { app: producer, tier: ingestion } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: producer
+          image: idf-transit-ingestion
+          command: ["python", "producer.py"]
+          envFrom: [{ configMapRef: { name: platform-config } }]
+          env:
+            - { name: PRIM_API_KEY, valueFrom: { secretKeyRef: { name: platform-secrets, key: PRIM_API_KEY, optional: true } } }
+            - { name: SIM_STATE_PATH, value: /state/simulator.json }
+          volumeMounts: [{ name: state, mountPath: /state }]
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: 500m, memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      volumes:
+        - name: state
+          persistentVolumeClaim: { claimName: producer-state }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: producer-state }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 100Mi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sink-timescale
+  labels: { app: sink-timescale, tier: ingestion }
+spec:
+  replicas: 2          # même groupe de consommateurs : Kafka répartit les partitions
+  selector: { matchLabels: { app: sink-timescale } }
+  template:
+    metadata: { labels: { app: sink-timescale, tier: ingestion } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: sink
+          image: idf-transit-ingestion
+          command: ["python", "sink_timescale.py"]
+          envFrom: [{ configMapRef: { name: platform-config } }]
+          env:
+            - { name: PG_DSN, valueFrom: { secretKeyRef: { name: platform-secrets, key: PG_DSN } } }
+            - { name: SQL_DIR, value: /nonexistent }   # schéma appliqué par le Job de migration
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: 500m, memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sink-mongo
+  labels: { app: sink-mongo, tier: ingestion }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: sink-mongo } }
+  template:
+    metadata: { labels: { app: sink-mongo, tier: ingestion } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: sink
+          image: idf-transit-ingestion
+          command: ["python", "sink_mongo.py"]
+          envFrom: [{ configMapRef: { name: platform-config } }]
+          env:
+            - { name: MONGO_URI, valueFrom: { secretKeyRef: { name: platform-secrets, key: MONGO_URI } } }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { cpu: 250m, memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: console
+  labels: { app: console, tier: web }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: console } }
+  template:
+    metadata: { labels: { app: console, tier: web } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 101, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: console
+          image: idf-transit-console
+          ports: [{ containerPort: 8080, name: http }]
+          resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { cpu: 100m, memory: 64Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: voyageur
+  labels: { app: voyageur, tier: web }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: voyageur } }
+  template:
+    metadata: { labels: { app: voyageur, tier: web } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 101, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: voyageur
+          image: idf-transit-voyageur
+          ports: [{ containerPort: 8080, name: http }]
+          resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { cpu: 100m, memory: 64Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backoffice
+  labels: { app: backoffice, tier: web }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: backoffice } }
+  template:
+    metadata: { labels: { app: backoffice, tier: web } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: backoffice
+          image: idf-transit-backoffice
+          ports: [{ containerPort: 8000, name: http }]
+          envFrom: [{ configMapRef: { name: platform-config } }]
+          env:
+            - { name: PG_PASSWORD, valueFrom: { secretKeyRef: { name: platform-secrets, key: PG_PASSWORD } } }
+            - { name: DJANGO_SECRET_KEY, valueFrom: { secretKeyRef: { name: platform-secrets, key: DJANGO_SECRET_KEY } } }
+            - { name: API_OPERATOR_PASSWORD, valueFrom: { secretKeyRef: { name: platform-secrets, key: API_OPERATOR_PASSWORD } } }
+          readinessProbe: { httpGet: { path: /admin/login/, port: http } }
+          resources: { requests: { cpu: 50m, memory: 192Mi }, limits: { cpu: 500m, memory: 384Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }

@@ -55,7 +55,18 @@ des retards par ML**, carte live et alertes voyageurs.
   10 questions SQL, tableau de bord « Réseau IDF — perturbations et ponctualité » recréés à l'identique) ;
   export **Power BI** quotidien par Dagster (CSV UTF-8 « ; » et Parquet) avec mesures DAX, thème et guide
   de connexion directe ([docs/powerbi](docs/powerbi/README.md)).
-- [ ] E10 Kubernetes / AWS / Nginx · E11 vitrine.
+- [x] **E10 — Production** :
+  - **Nginx** en entrée unique HTTPS (TLS 1.2/1.3, note A), routage par sous-domaine, en-têtes de sécurité,
+    anti force brute (429 après 6 tentatives), `/metrics` fermé ; surcouche `docker-compose.edge.yml` ;
+  - **Prometheus + Grafana** (tableau de bord d'exploitation provisionné, règles d'alerte : service tombé,
+    erreurs 5xx, latence, job Flink arrêté, ingestion à l'arrêt) ;
+  - **Kubernetes** (Kustomize base + dev + prod) : Pod Security « restricted », images non-root, HPA, PDB,
+    NetworkPolicies zéro confiance, Ingress TLS, CronJobs dbt / ML, Job de migration — 67 objets validés ;
+  - **AWS** en **Terraform** (VPC, EKS Graviton, MSK TLS, ElastiCache, S3 chiffré, Secrets Manager), validé ;
+    livraison des images sur GHCR à chaque tag, analysées par Trivy ([docs/deploiement-aws.md](docs/deploiement-aws.md)) ;
+  - **audit de sécurité** Nmap + capture réseau, 8 constats et leurs corrections ([docs/securite/audit.md](docs/securite/audit.md)) ;
+  - pile **modulaire** (profils Compose) et limites mémoire : le socle tient en ~3 Go.
+- [ ] E11 vitrine.
 
 ## Perturbations prises en compte
 
@@ -125,11 +136,17 @@ se comporte comme la persistance. Le résultat est reporté tel quel, sans maqui
 
 ```bash
 cp .env.example .env          # mettre PRIM_API_KEY pour les vraies données IDFM, sinon simulateur
-SIM_SPEED=30 docker compose up -d --build
+docker compose up -d --build                                   # socle (~3 Go)
+docker compose --profile streaming --profile ui up -d          # + Flink et interfaces
+COMPOSE_PROFILES=streaming,batch,ml,ui,bi,monitoring docker compose up -d   # tout (≥ 12 Go libres)
+# « production locale » : tout derrière Nginx en HTTPS
+docker compose -f docker-compose.yml -f docker-compose.edge.yml --profile ui --profile monitoring up -d --build
+# → https://console.idf.localhost:9443 (certificat auto-signé)
 docker exec idf-timescaledb psql -U transit -d transit \
   -c "SELECT line_name, count(*), avg(delay_s) FROM raw.passages GROUP BY 1;"
 ```
 
+Grafana : http://127.0.0.1:3003 · Prometheus : http://127.0.0.1:9090 ·
 Metabase : http://127.0.0.1:3002 (compte admin créé au 1er démarrage, mot de passe dans `.env`) ·
 Console : http://127.0.0.1:8030 · App voyageur : http://127.0.0.1:8040 ·
 Back-office : http://127.0.0.1:8050 (admin / admin, local) · API : http://127.0.0.1:8010/docs · Alertes : http://127.0.0.1:8020 · MLflow : http://localhost:5501 · Airflow : http://localhost:8093 (admin / admin, local) ·

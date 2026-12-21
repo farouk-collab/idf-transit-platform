@@ -1,0 +1,28 @@
+# Entrée HTTPS (contrôleur ingress-nginx, certificats Let's Encrypt via cert-manager).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: idf-transit
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/limit-rpm: "300"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"   # WebSocket
+    nginx.ingress.kubernetes.io/server-snippet: |
+      location = /metrics { return 403; }
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [api.idf.example.org, alertes.idf.example.org, console.idf.example.org, app.idf.example.org, admin.idf.example.org]
+      secretName: idf-transit-tls
+  rules:
+    - host: api.idf.example.org
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: api, port: { name: http } } } }] }
+    - host: alertes.idf.example.org
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: alerts, port: { name: http } } } }] }
+    - host: console.idf.example.org
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: console, port: { name: http } } } }] }
+    - host: app.idf.example.org
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: voyageur, port: { name: http } } } }] }
+    - host: admin.idf.example.org
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: backoffice, port: { name: http } } } }] }

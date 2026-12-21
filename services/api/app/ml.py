@@ -29,6 +29,14 @@ class ModelHolder:
             self.error = str(e)
             log.warning("modèle indisponible : %s", e)
 
+    async def keep_loaded(self, retry_s: int = 60, refresh_s: int = 600) -> None:
+        """Charge le modèle dès que MLflow répond, puis recharge périodiquement : un nouveau
+        champion promu par Airflow est servi sans redémarrer l'API. MLflow absent (profil « ml »
+        non démarré) : l'API fonctionne, seule la prédiction renvoie 503."""
+        while True:
+            await self.load()
+            await asyncio.sleep(refresh_s if self.model is not None else retry_s)
+
     def predict(self, rows: list[dict]) -> list[float]:
         if self.model is None:
             raise RuntimeError(self.error or "modèle pas encore chargé")
