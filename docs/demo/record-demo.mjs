@@ -40,7 +40,8 @@ async function token(user) {
   return (await r.json()).access_token;
 }
 
-const browser = await chromium.launch();
+// CHROME_PATH : un Chromium déjà installé, si la version attendue par Playwright n'est pas téléchargée.
+const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
 const context = await browser.newContext({
   viewport: { width: 1280, height: 720 },
   recordVideo: { dir: OUT, size: { width: 1280, height: 720 } },
@@ -62,25 +63,65 @@ await caption(page, "Analyse dbt : impact de chaque type de perturbation, qualit
 await smoothScroll(page, 900);
 await sleep(5000);
 
-// 2. Application voyageur
+// 2. Application voyageur Neomeo
+async function typeStation(label, text, exact) {
+  const box = page.getByRole("textbox", { name: label });
+  await box.fill("");
+  await box.pressSequentially(text, { delay: 70 });
+  await sleep(1000);
+  const opts = page.locator(".suggest button", exact ? { hasText: exact } : {});
+  await opts.first().click();
+  await sleep(500);
+}
 await page.goto("http://127.0.0.1:8040", { waitUntil: "networkidle" });
-await caption(page, "Application voyageur (Nuxt, PWA) — connexion GitHub OAuth2 ou pseudo en développement");
-await sleep(3000);
+await caption(page, "Neomeo, l'application voyageur (Nuxt, PWA) : métro, RER, train, tram et 1 953 lignes de bus");
+await sleep(3500);
+await typeStation("Départ", "Châtelet", /^Châtelet$/);
+await typeStation("Arrivée", "La Défense");
+await page.click('button.primary:has-text("Rechercher")');
+await page.waitForSelector(".options .option", { timeout: 30000 });
+await caption(page, "Chaque trajet affiche sa fiabilité : ponctualité historique de chaque ligne à cette heure (dbt)");
+await sleep(5500);
+await page.click('button:has-text("Plus fiable")');
+await caption(page, "« Plus fiable » : le trajet le plus sûr d'arriver à l'heure, pas seulement le plus court");
+await sleep(5000);
+await page.locator(".rel-line").first().scrollIntoViewIfNeeded();
+await caption(page, "Détail par tronçon : % de trains à l'heure, retard habituel, état de la ligne en direct (Flink)");
+await sleep(5000);
+const others = page.locator("h2:has-text('Autrement') + .options .option");
+await others.first().waitFor({ timeout: 20000 });
+await others.nth(1).scrollIntoViewIfNeeded();
+await caption(page, "Le même trajet à pied, à vélo ou en voiture (routeur OpenStreetMap), avec le CO₂");
+await sleep(2500);
+await others.nth(1).click();
+await sleep(3500);
+await others.nth(2).click();
+await sleep(3500);
+await page.locator("nav button", { hasText: "Départs" }).click();
+await page.getByLabel("Rechercher une station").fill("");
+await page.getByLabel("Rechercher une station").pressSequentially("Gare de Lyon", { delay: 70 });
+await sleep(1000);
+await page.locator(".suggest button").first().click();
+await caption(page, "Prochains départs d'une station : métro, RER et bus, sur les horaires GTFS du jour");
+await sleep(5000);
+
+// Alertes : le voyageur suit ses lignes, un opérateur annonce une grève, l'alerte arrive en direct.
+await page.locator("nav button", { hasText: "Favoris" }).click();
+await caption(page, "Connexion GitHub OAuth2 (ou pseudo en développement) pour suivre ses lignes");
 await page.fill('input[placeholder^="ou un pseudo"]', `lea-${Date.now() % 100000}`);
-await page.click('button:has-text("Entrer")');
 await sleep(1500);
-await page.click('button:has-text("Mes lignes")');
-await caption(page, "Le voyageur choisit ses lignes : RER B et métro 14");
+await page.locator("form.dev button").first().click();
+await page.locator('button.link:has-text("Modifier")').click();
+await caption(page, "Le voyageur suit le RER B et le métro 14");
 await sleep(1200);
 for (const ref of ["C01743", "C01384"]) {
-  const chip = page.locator("label.chip", { has: page.locator(`input[value="${ref}"]`) });
-  if (await chip.count()) { await chip.scrollIntoViewIfNeeded(); await chip.click(); }
-  await sleep(700);
+  const pick = page.locator("label.pick", { has: page.locator(`input[value="${ref}"]`) });
+  if (await pick.count()) { await pick.scrollIntoViewIfNeeded(); await pick.click(); }
+  await sleep(800);
 }
+await page.locator('button.primary:has-text("Enregistrer")').first().click();
 await sleep(1500);
-await page.click('button:has-text("Enregistrer")');
-await sleep(1200);
-await page.click('button:has-text("Mes alertes")');
+await page.locator("button.round[aria-label^='Alertes']").click();
 await caption(page, "Un opérateur annonce une grève sur le RER B…");
 await sleep(2500);
 const op = await token("operateur");

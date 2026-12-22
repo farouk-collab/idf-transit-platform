@@ -207,9 +207,17 @@ class Repository:
         return options
 
     async def station_point(self, name: str) -> tuple[float, float] | None:
+        # Des arrêts homonymes existent ailleurs en Île-de-France (« Châtelet » à Chatou, en Seine-et-Marne…) :
+        # on garde le groupe le plus dense (quais à moins d'environ 1 km les uns des autres), pas la moyenne de tous.
         rows = await self._fetch("""
-            SELECT avg(lat) AS lat, avg(lon) AS lon FROM ref.stops
-            WHERE name = %(n)s AND location_type = 0 AND lat IS NOT NULL
+            WITH s AS (SELECT lat, lon FROM ref.stops
+                       WHERE name = %(n)s AND location_type = 0 AND lat IS NOT NULL),
+            best AS (SELECT a.lat, a.lon FROM s a
+                     ORDER BY (SELECT count(*) FROM s b
+                               WHERE abs(a.lat - b.lat) < 0.009 AND abs(a.lon - b.lon) < 0.013) DESC
+                     LIMIT 1)
+            SELECT avg(s.lat) AS lat, avg(s.lon) AS lon FROM s, best
+            WHERE abs(s.lat - best.lat) < 0.009 AND abs(s.lon - best.lon) < 0.013
         """, {"n": name})
         return (float(rows[0]["lat"]), float(rows[0]["lon"])) if rows and rows[0]["lat"] is not None else None
 

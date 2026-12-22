@@ -9,7 +9,8 @@ des retards par ML**, carte live et alertes voyageurs.
 
 ![Console d'exploitation](docs/demo/console.jpg)
 
-🎬 [Vidéo de démonstration (1 min 23)](docs/demo/demo.mp4) — console en direct, alerte voyageur reçue en temps réel,
+🎬 [Vidéo de démonstration (2 min 04)](docs/demo/demo.mp4) — console en direct, itinéraires Neomeo avec leur fiabilité,
+bus, marche, vélo et voiture, alerte voyageur reçue en temps réel,
 back-office, API, job Flink.
 
 ## État d'avancement
@@ -76,7 +77,7 @@ back-office, API, job Flink.
     livraison des images sur GHCR à chaque tag, analysées par Trivy ([docs/deploiement-aws.md](docs/deploiement-aws.md)) ;
   - **audit de sécurité** Nmap + capture réseau, 8 constats et leurs corrections ([docs/securite/audit.md](docs/securite/audit.md)) ;
   - pile **modulaire** (profils Compose) et limites mémoire : le socle tient en ~3 Go.
-- [x] **E11 — Vitrine** : README, [vidéo de démonstration](docs/demo/demo.mp4) (1 min 23, script Playwright reproductible), ajout au CV et au portfolio.
+- [x] **E11 — Vitrine** : README, [vidéo de démonstration](docs/demo/demo.mp4) (2 min 04, script Playwright reproductible), ajout au CV et au portfolio.
 
 ## Perturbations prises en compte
 
