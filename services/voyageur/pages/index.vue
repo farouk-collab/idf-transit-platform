@@ -61,6 +61,10 @@ const sortBy = ref<"rapide" | "fiable">("rapide");
 const others = ref<OtherMode[]>([]);
 const otherShown = ref<OtherMode | null>(null);
 const searching = ref(false);
+// Heure de départ : maintenant, ou aujourd'hui / demain à l'heure choisie.
+const whenMode = ref<"now" | "today" | "tomorrow">("now");
+const whenAt = ref("08:30");
+const when = () => (whenMode.value === "now" ? null : { day: whenMode.value, at: whenAt.value });
 const showResult = ref(false);
 const journey = computed(() => options.value[chosen.value] ?? null);
 const favorites = ref<FavoriteTrip[]>([]);
@@ -78,12 +82,12 @@ async function searchJourney() {
   searching.value = true; error.value = "";
   try {
     const [o, f] = [from.text.value.trim(), to.text.value.trim()];
-    options.value = await journeys(o, f, sortBy.value);
+    options.value = await journeys(o, f, sortBy.value, when());
     chosen.value = 0; otherShown.value = null; others.value = [];
     otherModes(o, f).then((x) => { others.value = x; }).catch(() => { others.value = []; });
     showResult.value = true;
     mapMode.value = "trajet";
-    if (!options.value.length) error.value = "Aucun trajet direct ou avec une correspondance dans les deux prochaines heures.";
+    if (!options.value.length) error.value = "Aucun trajet trouvé dans les trois heures suivant le départ.";
   } catch (e) { error.value = String(e); } finally { searching.value = false; }
 }
 
@@ -106,14 +110,15 @@ async function openFav(f: FavoriteTrip) {
 }
 async function resort(by: "rapide" | "fiable") {
   sortBy.value = by;
-  options.value = await journeys(from.text.value.trim(), to.text.value.trim(), by);
+  options.value = await journeys(from.text.value.trim(), to.text.value.trim(), by, when());
   chosen.value = 0; otherShown.value = null;
 }
 const probableArrival = (j: Journey) => j.arrival_s + (j.reliability?.expected_delay_s ?? 0);
 const OTHER_ICON: Record<string, string> = { foot: "🚶", bike: "🚲", car: "🚗" };
 const OTHER_COLOR: Record<string, string> = { foot: "#7c8aa5", bike: "#16a34a", car: "#ef6c00" };
 const legLabel = (j: Journey) => (j.transfers === 0 ? "Direct" : `${j.transfers} correspondance${j.transfers > 1 ? "s" : ""}`);
-const stopsCount = (j: Journey) => j.legs.reduce((n, l) => n + l.stops.length - 1, 0);
+const stopsCount = (j: Journey) => j.legs.reduce((n, l) => n + (l.mode === "walk" ? 0 : l.stops.length - 1), 0);
+const walkMin = (l: { walk_s?: number }) => Math.max(1, Math.round((l.walk_s ?? 60) / 60));
 
 // Prochains départs à la station de départ (aperçu sur l'écran d'itinéraire).
 const originBoards = ref<Departure[]>([]);
@@ -297,7 +302,15 @@ const THEME_SWATCH: Record<string, [string, string]> = {
             </button>
           </div>
           <div class="opts">
-            <span class="ghost"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg> Partir maintenant</span>
+            <label class="ghost when">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+              <select v-model="whenMode" aria-label="Heure de départ">
+                <option value="now">Partir maintenant</option>
+                <option value="today">Partir aujourd'hui à</option>
+                <option value="tomorrow">Partir demain à</option>
+              </select>
+            </label>
+            <input v-if="whenMode !== 'now'" v-model="whenAt" class="ghost when-time" type="time" aria-label="Heure">
           </div>
           <button class="primary" :disabled="searching" @click="searchJourney">
             {{ searching ? "Recherche…" : "Rechercher" }}
@@ -344,7 +357,8 @@ const THEME_SWATCH: Record<string, [string, string]> = {
                 <span class="badges">
                   <template v-for="(l, k) in o.legs" :key="k">
                     <span v-if="k" aria-hidden="true">›</span>
-                    <LineBadge :mode="l.mode" :label="l.short_name" :color="l.color" :size="24" />
+                    <span v-if="l.mode === 'walk'" class="walkchip" :title="'Marche ' + walkMin(l) + ' min'">🚶{{ walkMin(l) }}</span>
+                    <LineBadge v-else :mode="l.mode" :label="l.short_name" :color="l.color" :size="24" />
                   </template>
                   <small style="margin-left: auto">{{ legLabel(o) }}</small>
                 </span>
@@ -366,8 +380,9 @@ const THEME_SWATCH: Record<string, [string, string]> = {
               </div>
               <ul class="timeline">
                 <template v-for="(leg, k) in journey.legs" :key="k">
-                  <li v-if="k" class="walk">Correspondance · {{ Math.max(0, Math.round((leg.departure_s - journey.legs[k - 1].arrival_s) / 60)) }} min d'attente</li>
-                  <template v-for="(s, j) in leg.stops" :key="s.stop_id + j">
+                  <li v-if="leg.mode === 'walk'" class="walk">🚶 Marche {{ walkMin(leg) }} min jusqu'à {{ leg.destination }}</li>
+                  <li v-else-if="k && Math.round((leg.departure_s - journey.legs[k - 1].arrival_s) / 60) > 0" class="walk">Correspondance · {{ Math.round((leg.departure_s - journey.legs[k - 1].arrival_s) / 60) }} min d'attente</li>
+                  <template v-for="(s, j) in (leg.mode === 'walk' ? [] : leg.stops)" :key="s.stop_id + j">
                     <li :style="{ '--leg': leg.color ? '#' + leg.color : undefined }">
                       <span>{{ s.name }}</span><time>{{ clock(j === 0 ? s.departure_s : s.arrival_s) }}</time>
                     </li>
@@ -399,7 +414,7 @@ const THEME_SWATCH: Record<string, [string, string]> = {
                 </button>
               </div>
             </template>
-            <p class="note">Horaires théoriques du GTFS IDFM du jour ; l'état des lignes est en direct.</p>
+            <p class="note">Horaires théoriques du GTFS IDFM, jusqu'à 3 correspondances (à pied entre stations proches comprises) ; l'état des lignes est en direct.</p>
           </template>
         </section>
 
@@ -553,7 +568,7 @@ const THEME_SWATCH: Record<string, [string, string]> = {
               </div>
             </div>
             <div v-else-if="mapJourney && journey" class="card">
-              <span style="display: flex; gap: 4px"><LineBadge v-for="(l, k) in journey.legs" :key="k" :mode="l.mode" :label="l.short_name" :color="l.color" :size="32" /></span>
+              <span style="display: flex; gap: 4px"><LineBadge v-for="(l, k) in journey.legs.filter((x) => x.mode !== 'walk')" :key="k" :mode="l.mode" :label="l.short_name" :color="l.color" :size="32" /></span>
               <div>
                 <strong>{{ journey.duration_min }} min · {{ legLabel(journey) }}</strong>
                 <small>{{ clock(journey.departure_s) }} → {{ clock(journey.arrival_s) }} · {{ reliabilityTone(journey.reliability?.score).label }}</small>

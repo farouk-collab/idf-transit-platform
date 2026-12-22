@@ -3,6 +3,9 @@
 Toutes les requêtes de l'API sont ici : les routes restent lisibles et les tests remplacent ce
 dépôt par un faux, sans base de données.
 """
+import io
+
+import pandas as pd
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -187,8 +190,34 @@ class Repository:
                     {"service_date": r["service_date"], "trip_id": r["t2"], "route_id": r["r2"], "seq_from": r["f2"],
                      "seq_to": r["e2"], "departure_s": r["dep2"], "arrival_s": r["arr2"]},
                 ]})
+        return await self.expand_legs(options)
+
+    async def network_frames(self, day) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Horaires d'un jour et arrêts, lus en COPY (≈ 3 millions de lignes) pour le calcul en mémoire."""
+        tt = await self._copy_frame(
+            "SELECT trip_id, route_id, stop_id, stop_sequence, arrival_s, departure_s FROM ref.timetable "
+            "WHERE service_date = %s", (day,),
+            ["trip_id", "route_id", "stop_id", "stop_sequence", "arrival_s", "departure_s"])
+        stops = await self._copy_frame("SELECT stop_id, name, lat, lon FROM ref.stops WHERE location_type = 0",
+                                       (), ["stop_id", "name", "lat", "lon"])
+        return tt, stops
+
+    async def _copy_frame(self, sql: str, params: tuple, names: list[str]) -> pd.DataFrame:
+        buf = io.BytesIO()
+        async with self.pool.connection() as conn, conn.cursor() as cur:
+            async with cur.copy(f"COPY ({sql}) TO STDOUT WITH (FORMAT csv)", params) as cp:
+                async for data in cp:
+                    buf.write(data)
+        buf.seek(0)
+        text_cols = {n: str for n in names if n.endswith("_id") or n == "name"}
+        return pd.read_csv(buf, names=names, dtype=text_cols, keep_default_na=False, na_values={"lat": [""], "lon": [""]})
+
+    async def expand_legs(self, options: list[dict]) -> list[dict]:
+        """Complète les tronçons en transport (arrêts desservis, ligne, terminus) ; la marche est déjà complète."""
         for option in options:
             for leg in option["legs"]:
+                if leg.get("mode") == "walk":
+                    continue
                 leg["stops"] = await self._fetch("""
                     SELECT st.stop_id, st.name, st.lat, st.lon, z.arrival_s, z.departure_s
                     FROM ref.timetable z JOIN ref.stops st ON st.stop_id = z.stop_id

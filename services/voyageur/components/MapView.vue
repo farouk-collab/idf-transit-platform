@@ -67,8 +67,8 @@ function draw() {
 
   const card = cssVar("--card");
   const outline = cssVar("--text");
-  const legs: { color: string; pts: { name: string; lat: number; lon: number }[] }[] = journey
-    ? journey.map((l) => ({ color: l.color ? `#${l.color}` : cssVar("--primary"), pts: l.stops }))
+  const legs: { color: string; walk?: boolean; pts: { name: string; lat: number; lon: number }[] }[] = journey
+    ? journey.map((l) => ({ color: l.mode === "walk" ? "#7c8aa5" : l.color ? `#${l.color}` : cssVar("--primary"), walk: l.mode === "walk", pts: l.stops }))
     : focus
       ? props.network.filter((l) => l.line_ref === focus).map((l) => ({ color: l.color ? `#${l.color}` : cssVar("--primary"), pts: l.stops }))
       : [];
@@ -76,8 +76,12 @@ function draw() {
   legs.forEach((leg, i) => {
     const pts = leg.pts.map((s) => [s.lat, s.lon] as [number, number]);
     all.push(...pts);
-    L.polyline(pts, { color: outline, weight: 10, opacity: 0.9, interactive: false }).addTo(focusLayer!);
-    L.polyline(pts, { color: leg.color, weight: 6, opacity: 1, interactive: false }).addTo(focusLayer!);
+    if (leg.walk) {
+      L.polyline(pts, { color: leg.color, weight: 5, opacity: 1, dashArray: "1 9", lineCap: "round", interactive: false }).addTo(focusLayer!);
+    } else {
+      L.polyline(pts, { color: outline, weight: 10, opacity: 0.9, interactive: false }).addTo(focusLayer!);
+      L.polyline(pts, { color: leg.color, weight: 6, opacity: 1, interactive: false }).addTo(focusLayer!);
+    }
     leg.pts.forEach((s, j) => {
       const isEnd = (i === 0 && j === 0) || (i === legs.length - 1 && j === leg.pts.length - 1);
       if (isEnd) return;

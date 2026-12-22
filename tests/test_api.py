@@ -192,3 +192,9 @@ def test_other_modes_fall_back_to_estimates(client, monkeypatch):
     assert res[0]["duration_min"] > res[1]["duration_min"]  # à pied plus lent qu'à vélo
     assert client.get("/journeys/other", params={"from": "Nulle Part", "to": "Saint-Lazare"}).status_code == 404
 
+
+
+def test_journeys_departure_time_is_validated(client):
+    assert client.get("/journeys", params={"from": "Gare de Lyon", "to": "Saint-Lazare", "at": "25:00"}).status_code == 422
+    ok = client.get("/journeys", params={"from": "Gare de Lyon", "to": "Saint-Lazare", "at": "08:30", "day": "tomorrow"})
+    assert ok.status_code == 200 and ok.json()[0]["transfers"] == 0

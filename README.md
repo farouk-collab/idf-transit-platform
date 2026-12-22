@@ -9,7 +9,7 @@ des retards par ML**, carte live et alertes voyageurs.
 
 ![Console d'exploitation](docs/demo/console.jpg)
 
-🎬 [Vidéo de démonstration (2 min 04)](docs/demo/demo.mp4) — console en direct, itinéraires Neomeo avec leur fiabilité,
+🎬 [Vidéo de démonstration (2 min 18)](docs/demo/demo.mp4) — console en direct, itinéraires Neomeo avec leur fiabilité et plusieurs correspondances,
 bus, marche, vélo et voiture, alerte voyageur reçue en temps réel,
 back-office, API, job Flink.
 
@@ -52,8 +52,11 @@ back-office, API, job Flink.
   - **console d'exploitation React** (Vite, Leaflet, Recharts) : carte du réseau réel colorée par l'état
     Flink en direct (portions interrompues en pointillés, arrêts non desservis), lignes triées par gravité,
     fil des perturbations, impact par type, qualité de détection, ponctualité, déclaration opérateur ;
-  - **application voyageur « Neomeo » (Nuxt / Vue, PWA)** : itinéraires calculés sur les horaires GTFS du
-    jour, **bus compris** (direct ou une correspondance, frise des arrêts heure par heure) et **classés par
+  - **application voyageur « Neomeo » (Nuxt / Vue, PWA)** : itinéraires calculés **en mémoire par un
+    Connection Scan Algorithm** (numba, ≈ 0,1 s sur 2,8 millions de connexions) : métro, RER, train, tram et
+    **bus**, **jusqu'à 3 correspondances**, correspondances **à pied entre stations proches** (Châtelet ↔
+    Châtelet - Les Halles…), front de Pareto durée / correspondances puis alternatives sur d'autres lignes,
+    **heure de départ au choix** (aujourd'hui ou demain), frise des arrêts heure par heure, et **classés par
     fiabilité** au choix : chaque tronçon affiche la ponctualité historique de la ligne à cette heure (dbt)
     et son état en direct (Flink), avec l'arrivée probable ; le même trajet **à pied, à vélo et en voiture**
     (routeur OSRM d'OpenStreetMap, marge de trafic et CO₂ pour la voiture) ; prochains départs par station
@@ -77,7 +80,7 @@ back-office, API, job Flink.
     livraison des images sur GHCR à chaque tag, analysées par Trivy ([docs/deploiement-aws.md](docs/deploiement-aws.md)) ;
   - **audit de sécurité** Nmap + capture réseau, 8 constats et leurs corrections ([docs/securite/audit.md](docs/securite/audit.md)) ;
   - pile **modulaire** (profils Compose) et limites mémoire : le socle tient en ~3 Go.
-- [x] **E11 — Vitrine** : README, [vidéo de démonstration](docs/demo/demo.mp4) (2 min 04, script Playwright reproductible), ajout au CV et au portfolio.
+- [x] **E11 — Vitrine** : README, [vidéo de démonstration](docs/demo/demo.mp4) (2 min 18, script Playwright reproductible), ajout au CV et au portfolio.
 
 ## Perturbations prises en compte
 

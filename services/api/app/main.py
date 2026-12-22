@@ -9,7 +9,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -28,8 +28,10 @@ from app.cache import Cache
 from app.config import settings
 from app.live import LiveHub, kafka_to_hub
 from app.ml import ModelHolder
+from app.planner import Planner
 from app.reliability import leg_reliability, option_reliability
 from app.repository import Repository
+from app.router import plan
 from app.security import create_token, hash_password, require_role, verify_password
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -56,7 +58,10 @@ async def lifespan(app: FastAPI):
         producer = None
     model = ModelHolder(settings.mlflow_uri, settings.model_uri)
     hub = LiveHub()
-    tasks = [asyncio.create_task(model.keep_loaded()),
+    planner = Planner(repo)
+    app.state.planner = planner
+    tasks = [asyncio.create_task(planner.warm(datetime.now(PARIS).date())),
+             asyncio.create_task(model.keep_loaded()),
              asyncio.create_task(kafka_to_hub(settings.kafka_bootstrap, settings.live_topics, hub, redis_client))]
     app.state.repo, app.state.cache, app.state.model, app.state.hub, app.state.producer = (
         repo, Cache(redis_client, settings.cache_ttl_s), model, hub, producer)
@@ -158,28 +163,55 @@ async def departures(stop_id: str, limit: int = Query(10, le=50), r: Repository 
 
 # --- Perturbations -----------------------------------------------------------------------------------
 @app.get("/journeys", tags=["réseau"])
-async def journeys(origin: str = Query(..., min_length=2, alias="from"), destination: str = Query(..., min_length=2, alias="to"),
+async def journeys(request: Request,
+                   origin: str = Query(..., min_length=2, alias="from"), destination: str = Query(..., min_length=2, alias="to"),
                    sort: Literal["rapide", "fiable"] = "rapide",
+                   at: str | None = Query(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$", description="heure de départ HH:MM"),
+                   day: Literal["today", "tomorrow"] = "today",
                    r: Repository = Depends(repo), c: Cache = Depends(cache)):
-    """Itinéraires entre deux stations (noms exacts, voir /stops) sur les horaires GTFS du jour :
-    trajets directs puis avec une correspondance (métro, RER, train, tram, bus). Chaque tronçon porte
-    sa fiabilité historique à cette heure (dbt) et l'état en direct de sa ligne (Flink) ;
-    `sort=fiable` classe par fiabilité actuelle plutôt que par heure d'arrivée."""
+    """Itinéraires entre deux stations (noms exacts, voir /stops) sur les horaires GTFS : métro, RER, train,
+    tram et bus, jusqu'à 3 correspondances, y compris à pied entre stations proches (Connection Scan
+    Algorithm en mémoire). `at` et `day` fixent l'heure de départ (par défaut : maintenant).
+    Chaque tronçon porte sa fiabilité historique à cette heure (dbt) et l'état en direct de sa ligne
+    (Flink) ; `sort=fiable` classe par fiabilité actuelle plutôt que par heure d'arrivée."""
     if origin.strip().lower() == destination.strip().lower():
         raise HTTPException(status_code=422, detail="départ et arrivée identiques")
-    options = await c.get_or_set(Cache.key("journeys", {"o": origin, "d": destination}),
-                                 lambda: r.journeys(origin, destination, limit=5), ttl_s=60)
+    now = datetime.now(PARIS)
+    service_day = now.date() + timedelta(days=1 if day == "tomorrow" else 0)
+    if at:
+        hh, mm = map(int, at.split(":"))
+        t0 = hh * 3600 + mm * 60
+    else:
+        t0 = now.hour * 3600 + now.minute * 60 if day == "today" else 5 * 3600
+
+    async def compute():
+        planner: Planner | None = getattr(request.app.state, "planner", None)
+        net = await planner.network(service_day) if planner else None
+        if net is None:  # réseau en mémoire indisponible : ancien calcul SQL (aujourd'hui, maintenant)
+            return await r.journeys(origin, destination, limit=5)
+        found = await asyncio.to_thread(plan, net, origin, destination, t0)
+        options = [{"legs": legs} for legs in found]
+        for option in options:
+            for leg in option["legs"]:
+                if leg.get("mode") != "walk":
+                    leg["service_date"] = service_day
+        return await r.expand_legs(options)
+
+    options = await c.get_or_set(Cache.key("journeys", {"o": origin, "d": destination, "t": t0, "day": str(service_day)}),
+                                 compute, ttl_s=60)
     refs = [leg["line_ref"] for o in options for leg in o["legs"] if leg.get("line_ref")]
     hour = (options[0]["legs"][0]["departure_s"] // 3600) % 24 if options else 0
     rel = await r.reliability(refs, hour) if refs else {}
     for option in options:
         legs = option["legs"]
         for leg in legs:
-            leg["reliability"] = leg_reliability(rel.get(leg.get("line_ref")))
+            if leg.get("mode") != "walk":
+                leg["reliability"] = leg_reliability(rel.get(leg.get("line_ref")))
         option["departure_s"] = legs[0]["departure_s"]
         option["arrival_s"] = legs[-1]["arrival_s"]
         option["duration_min"] = round((option["arrival_s"] - option["departure_s"]) / 60)
-        option["transfers"] = len(legs) - 1
+        option["transfers"] = max(0, sum(1 for leg in legs if leg.get("mode") != "walk") - 1)
+        option["walk_min"] = round(sum(leg.get("walk_s", 0) for leg in legs) / 60)
         option["reliability"] = option_reliability(legs)
     if sort == "fiable":
         options.sort(key=lambda o: (-(o["reliability"]["live_score"] or 0), o["arrival_s"]))
