@@ -1,4 +1,4 @@
-from prim import classify, parse_estimated_timetable, parse_general_message
+from prim import classify, parse_disruptions_bulk, parse_estimated_timetable, parse_general_message
 from reference import LINES
 from simulator import Simulator, is_rush
 
@@ -198,3 +198,45 @@ def test_state_survives_restart():
     events = run(restarted, clock, 2 * 3600, step=30)
     opened = [e for e in events if e["type"] == "disruption" and e["disruption_id"] == dis.disruption_id]
     assert [e["status"] for e in opened][:1] == ["open"], "la perturbation annoncée s'ouvre après la reprise"
+
+
+BULK_SAMPLE = {
+    "disruptions": [
+        {"id": "d1", "applicationPeriods": [{"begin": "20261222T060000", "end": "20261223T020000"}],
+         "lastUpdate": "20261221T180000", "cause": "PERTURBATION", "severity": "BLOQUANTE",
+         "title": "RER B : trafic interrompu", "message": "<p>Trafic interrompu entre Antony et Le Guichet&#160;: panne de signalisation.</p>"},
+        {"id": "d2", "applicationPeriods": [{"begin": "20261223T231500", "end": "20261224T030000"}],
+         "cause": "TRAVAUX", "severity": "PERTURBEE", "title": "RER B : travaux de nuit", "message": ""},
+        {"id": "d3", "applicationPeriods": [{"begin": "20270301T000000", "end": "20270302T000000"}],
+         "cause": "TRAVAUX", "severity": "PERTURBEE", "title": "lointain", "message": ""},
+    ],
+    "lines": [
+        {"id": "line:IDFM:C01743", "shortName": "B", "impactedObjects": [{"disruptionIds": ["d1", "d2", "d3"]}]},
+        {"id": "line:IDFM:C00298", "shortName": "6401", "impactedObjects": [{"disruptionIds": ["d1"]}]},
+    ],
+}
+
+
+def test_parse_disruptions_bulk():
+    from prim import _bulk_ms
+    now = _bulk_ms("20261222T120000")
+    events = {e["disruption_id"]: e for e in parse_disruptions_bulk(BULK_SAMPLE, now, {"C01743"})}
+    assert set(events) == {"PRIM-d1-C01743", "PRIM-d2-C01743"}          # ligne non suivie et lointain ignorés
+    open_, soon = events["PRIM-d1-C01743"], events["PRIM-d2-C01743"]
+    assert open_["status"] == "open" and open_["severity"] == "major" and open_["effect"] == "interrupted"
+    assert open_["category"] == "signalisation" and "Antony et Le Guichet : panne" in open_["message"]
+    assert soon["status"] == "announced" and soon["category"] == "travaux" and soon["planned"]
+    assert open_["line_name"] == "B" and open_["source"] == "prim"
+
+
+def test_metro_calls_without_aimed_time_are_kept():
+    payload = {"Siri": {"ServiceDelivery": {"EstimatedTimetableDelivery": [{"EstimatedJourneyVersionFrame": [{
+        "EstimatedVehicleJourney": [{"LineRef": {"value": "STIF:Line::C01371:"}, "DatedVehicleJourneyRef": {"value": "v1"},
+                                     "EstimatedCalls": {"EstimatedCall": [
+                                         {"StopPointRef": {"value": "Q:22083"}, "ExpectedDepartureTime": "2026-12-22T23:37:15+01:00",
+                                          "DepartureStatus": "ON_TIME"},
+                                         {"StopPointRef": {"value": "Q:22084"}, "ExpectedDepartureTime": "2026-12-22T23:39:00+01:00",
+                                          "DepartureStatus": "CANCELLED"}]}}]}]}]}}}
+    a, b = parse_estimated_timetable(payload, T0, {"C01371": "Métro 1"})
+    assert a["delay_s"] == 0 and a["status"] == "served" and a["line_name"] == "Métro 1"
+    assert b["status"] == "skipped"

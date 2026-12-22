@@ -16,7 +16,7 @@ back-office, API, job Flink.
 ## État d'avancement
 
 - [x] **E0 — Socle** : docker compose, CI GitHub Actions (ruff, pytest, build des images).
-- [x] **E1 — Ingestion temps réel** : source PRIM (IDFM, SIRI Lite) ou simulateur → Kafka →
+- [x] **E1 — Ingestion temps réel** : source PRIM (IDFM : SIRI Lite + perturbations, testée en réel) ou simulateur → Kafka →
   TimescaleDB (passages + journal des perturbations) et MongoDB (documents de perturbation).
 - [x] **E2 — Batch Dagster** : GTFS officiel IDFM (lignes, arrêts, horaires du jour et du lendemain) → `ref.*`,
   parcours réels de toutes les lignes métro / RER / tram pour le simulateur, météo horaire
@@ -238,7 +238,7 @@ Kafka UI : http://localhost:8090 · TimescaleDB : `localhost:5434` · MongoDB : 
 ## Tests
 
 ```bash
-ruff check . && pytest -q                       # 61 tests Python (simulateur, PRIM, Dagster, ML, API, itinéraires, back-office)
+ruff check . && pytest -q                       # 64 tests Python (simulateur, PRIM, Dagster, ML, API, itinéraires, back-office)
 (cd services/alerts && npm ci && npx vitest run)     # 13 tests : règles d'alerte, OAuth2, anti-rebond
 (cd services/console && npm ci && npx vitest run)    # 2 tests
 (cd services/voyageur && npm ci && npx vitest run)   # 3 tests
@@ -248,8 +248,12 @@ docker compose --profile transform run --rm dbt build   # 46 tests dbt
 La CI GitHub Actions lance tout cela, plus la validation Kubernetes (kubeconform), Terraform
 (`fmt`, `validate`), Nginx (`nginx -t`) et la construction des images.
 
-**Limite connue** : l'adaptateur PRIM est testé sur des réponses d'exemple ; il n'a pas encore été
-branché sur l'API réelle (il faut un jeton PRIM gratuit). Le projet tourne par défaut sur le simulateur.
+**Données réelles PRIM** : avec un jeton dans `.env`, le producteur interroge l'API réelle d'IDFM
+(vérifié le 22/12/2026 : 46 lignes, ≈ 12 000 passages en 10 minutes, 27 perturbations en cours).
+Deux écarts avec la documentation SIRI, gérés et testés : l'ancienne API `general-message` n'est plus
+servie (404), les perturbations viennent de `disruptions_bulk` ; et les métros RATP ne publient que
+l'heure estimée, sans heure théorique : leurs passages comptent pour la cadence et les suppressions,
+pas pour le retard. Sans jeton, le projet tourne sur le simulateur.
 
 ---
 
