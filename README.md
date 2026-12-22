@@ -17,7 +17,7 @@ back-office, API, job Flink.
 - [x] **E0 — Socle** : docker compose, CI GitHub Actions (ruff, pytest, build des images).
 - [x] **E1 — Ingestion temps réel** : source PRIM (IDFM, SIRI Lite) ou simulateur → Kafka →
   TimescaleDB (passages + journal des perturbations) et MongoDB (documents de perturbation).
-- [x] **E2 — Batch Dagster** : GTFS officiel IDFM (lignes, arrêts, horaires du jour) → `ref.*`,
+- [x] **E2 — Batch Dagster** : GTFS officiel IDFM (lignes, arrêts, horaires du jour et du lendemain) → `ref.*`,
   parcours réels de toutes les lignes métro / RER / tram pour le simulateur, météo horaire
   Open-Meteo (5 zones) → `raw.weather_hourly`, archive Parquet quotidienne du lac partitionnée par date.
 - [x] **E3 — Streaming Flink** : job Flink SQL qui calcule en continu l'état de chaque ligne

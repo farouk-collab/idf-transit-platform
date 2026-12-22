@@ -40,6 +40,7 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 PG_DSN = os.getenv("PG_DSN", "postgresql://transit:transit@timescaledb:5432/transit")
 SQL_DIR = Path(os.getenv("SQL_DIR", "/sql"))
 PARIS = ZoneInfo("Europe/Paris")
+TIMETABLE_DAYS = int(os.getenv("TIMETABLE_DAYS", "2"))  # aujourd'hui + lendemain
 # Lignes du simulateur : métro, RER et trams (réseau structurant).
 SIM_MODES = set(os.getenv("SIM_MODES", "metro,rail,tram").split(","))
 
@@ -111,20 +112,30 @@ def ref_stops() -> MaterializeResult:
 
 
 @asset(group_name="gtfs", deps=[ref_lines, ref_stops],
-       description="Horaires théoriques du jour pour le réseau structurant (ref.timetable).")
+       description="Horaires théoriques du jour et du lendemain pour le réseau (ref.timetable).")
 def ref_timetable(context: AssetExecutionContext) -> MaterializeResult:
-    day = datetime.now(PARIS).date()
-    rows, trips = 0, set()
+    # Le lendemain est chargé d'avance : sinon, entre minuit et le passage du job (4 h 30),
+    # la table ne contient aucun horaire pour la nouvelle date et l'appli ne trouve plus rien.
+    today = datetime.now(PARIS).date()
+    days = [today + timedelta(days=i) for i in range(TIMETABLE_DAYS)]
+    rows, trips = {}, set()
     with pg() as conn:
         route_ids = {r[0] for r in _query(conn, "SELECT route_id FROM ref.lines")}
-        conn.cursor().execute("DELETE FROM ref.timetable WHERE service_date = %s", (day,))
+        cur = conn.cursor()
+        # La veille reste utile après minuit (courses de nuit) ; au-delà, on purge.
+        cur.execute("DELETE FROM ref.timetable WHERE service_date < %s", (today - timedelta(days=1),))
         with zipfile.ZipFile(gtfs_path()) as zf:
-            for chunk in gtfs.timetable_chunks(zf, day, route_ids):  # écrit au fil de l'eau
-                copy_df(conn, "ref.timetable", chunk)
-                rows += len(chunk)
-                trips |= set(chunk["trip_id"])
-    context.log.info(f"{rows} horaires pour le {day}")
-    return MaterializeResult(metadata={"date": str(day), "horaires": rows, "courses": len(trips)})
+            for day in days:
+                cur.execute("DELETE FROM ref.timetable WHERE service_date = %s", (day,))
+                rows[day] = 0
+                for chunk in gtfs.timetable_chunks(zf, day, route_ids):  # écrit au fil de l'eau
+                    copy_df(conn, "ref.timetable", chunk)
+                    rows[day] += len(chunk)
+                    trips |= set(chunk["trip_id"])
+                context.log.info(f"{rows[day]} horaires pour le {day}")
+        cur.execute("ANALYZE ref.timetable")  # statistiques à jour après le chargement en masse
+    return MaterializeResult(metadata={"dates": ", ".join(str(d) for d in days),
+                                       "horaires": sum(rows.values()), "courses": len(trips)})
 
 
 @asset(group_name="gtfs", deps=[ref_timetable],
