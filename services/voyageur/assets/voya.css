@@ -189,6 +189,12 @@ li.open .arrow { transform: rotate(90deg); }
 .suggest { position: absolute; z-index: 20; top: calc(100% + 4px); left: -18px; right: -64px; list-style: none; margin: 0; padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
 .suggest button { width: 100%; text-align: left; background: none; border: 0; padding: 10px 12px; border-radius: 9px; }
 .suggest button:hover { background: var(--card-2); }
+.suggest .kind { margin-right: 8px; }
+.locate { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line); background: var(--card-2); color: var(--primary); cursor: pointer; }
+.locate:disabled { opacity: .5; cursor: progress; }
+.segmented.access { margin: 10px 0 0; }
+.walkchip.bike { border-color: #16a34a; color: #16a34a; }
+.timeline li.walk.bike { color: #16a34a; }
 .search { position: relative; display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 14px; color: var(--muted); }
 .search input { flex: 1; background: none; border: 0; padding: 15px 0; outline: none; color: var(--text); }
 .search .suggest { left: 0; right: 0; }

@@ -11,6 +11,11 @@ WALK_MAX_M à vol d'oiseau, détour compris), ce qui relie aussi des stations de
 (Châtelet ↔ Châtelet - Les Halles, Gare du Nord ↔ Magenta…). Départ et arrivée acceptent de même
 une courte marche.
 
+Départ et arrivée peuvent aussi être un point (adresse, position) : on rejoint les arrêts proches à
+pied (ACCESS_M["walk"]) ou à vélo (ACCESS_M["bike"], vitesse et stationnement compris), chacun avec
+son propre temps d'accès. « Arriver avant » cherche par dichotomie le départ le plus tardif qui arrive
+à l'heure, puis propose les options autour de ce départ.
+
 Alternatives : on relance la recherche en écartant la ligne principale de chaque option trouvée,
 pour proposer d'autres lignes plutôt que la même course aux départs suivants.
 
@@ -36,6 +41,10 @@ SLACK_S = 30 * 60         # au-delà de la meilleure arrivée + 30 min, une opti
 CLUSTER_DEG = (0.009, 0.013)  # ≈ 1 km : regroupe les quais d'une même station, écarte les homonymes
 INF = 1 << 30
 ORIGIN, ALIGHT, WALK = 1, 2, 3
+ACCESS_M = {"walk": 1000, "bike": 3500}   # rayon d'accès depuis un point, selon le mode
+BIKE_SPEED = 4.2          # m/s (≈ 15 km/h)
+BIKE_PARK_S = 120         # attacher le vélo
+ACCESS_MAX_STOPS = 80
 
 
 def walk_seconds(meters: float) -> int:
@@ -50,7 +59,7 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 @njit(cache=True)
-def _scan(c_dep, c_arr, c_from, c_to, c_trip, start, stop_at, t0, origin, target_w,
+def _scan(c_dep, c_arr, c_from, c_to, c_trip, start, stop_at, t0, origin, origin_w, target_w,
           foot_ptr, foot_idx, foot_w, n_trips, banned, K, change_s, walk_extra_s, slack_s, window_s):
     n = target_w.shape[0]
     lab = np.full((K, n), INF, np.int32)
@@ -66,20 +75,27 @@ def _scan(c_dep, c_arr, c_from, c_to, c_trip, start, stop_at, t0, origin, target
     best_t = np.full(K + 1, INF, np.int32)
     best_s = np.full(K + 1, -1, np.int32)
 
-    for o in origin:
-        lab[0, o] = t0
-        lab_kind[0, o] = ORIGIN
-        min_lab[o] = t0
-    for o in origin:
+    for i in range(origin.shape[0]):
+        o = origin[i]
+        t = t0 + origin_w[i]
+        if t < lab[0, o]:
+            lab[0, o] = t
+            lab_kind[0, o] = ORIGIN
+            min_lab[o] = t
+    for i in range(origin.shape[0]):
+        o = origin[i]
+        if lab_kind[0, o] != ORIGIN:
+            continue
+        base = lab[0, o]
         for p in range(foot_ptr[o], foot_ptr[o + 1]):
             nb, w = foot_idx[p], foot_w[p]
-            if t0 + w < lab[0, nb]:
-                lab[0, nb] = t0 + w
+            if base + w < lab[0, nb]:
+                lab[0, nb] = base + w
                 lab_kind[0, nb] = WALK
                 lab_from[0, nb] = o
                 lab_w[0, nb] = w
-                if t0 + w < min_lab[nb]:
-                    min_lab[nb] = t0 + w
+                if base + w < min_lab[nb]:
+                    min_lab[nb] = base + w
 
     cutoff = t0 + window_s
     for gi in range(start, stop_at):
@@ -132,6 +148,16 @@ def _scan(c_dep, c_arr, c_from, c_to, c_trip, start, stop_at, t0, origin, target
                 if arr + tw + slack_s < cutoff:
                     cutoff = arr + tw + slack_s
     return best_t, best_s, arr_t, arr_b, arr_g, lab_kind, lab_from, lab_w
+
+
+@dataclass
+class Place:
+    """Départ ou arrivée : les arrêts utilisables et le temps (s) pour les rejoindre ou en repartir.
+    point : None pour une station, (lat, lon) pour une adresse ou une position."""
+    name: str
+    stops: dict[int, int]
+    point: tuple[float, float] | None = None
+    mode: str = "walk"
 
 
 @dataclass
@@ -254,35 +280,62 @@ class Network:
         return [b for b in idx if near(center, b)]
 
     # --- calcul ---
-    def search(self, origin: list[int], target: list[int], t0: int,
+    def place(self, name: str) -> Place:
+        return Place(name, {s: 0 for s in self.station(name)})
+
+    def point_place(self, lat: float, lon: float, name: str, mode: str = "walk") -> Place:
+        """Arrêts autour d'un point, avec le temps pour les rejoindre à pied ou à vélo."""
+        if not hasattr(self, "_lat_r"):
+            self._lat_r, self._lon_r = np.radians(np.array(self.stop_lat)), np.radians(np.array(self.stop_lon))
+        la, lo = math.radians(lat), math.radians(lon)
+        h = (np.sin((self._lat_r - la) / 2) ** 2
+             + math.cos(la) * np.cos(self._lat_r) * np.sin((self._lon_r - lo) / 2) ** 2)
+        d = 12_742_000 * np.arcsin(np.sqrt(h))
+        radius = ACCESS_M[mode]
+        idx = np.flatnonzero(d <= radius)
+        if len(idx) == 0:                       # rien dans le rayon : les arrêts les plus proches
+            idx = np.argsort(d)[:3]
+        idx = idx[np.argsort(d[idx])][:ACCESS_MAX_STOPS]
+        if mode == "bike":
+            secs = np.round(d[idx] * WALK_DETOUR / BIKE_SPEED) + BIKE_PARK_S
+        else:
+            secs = np.maximum(60, np.round(d[idx] * WALK_DETOUR / WALK_SPEED))
+        return Place(name, dict(zip(idx.tolist(), secs.astype(int).tolist(), strict=True)), (lat, lon), mode)
+
+    def search(self, origin: list[int] | Place, target: list[int] | Place, t0: int,
                banned_routes: set[str] | None = None) -> list[list[dict]]:
         """Meilleure arrivée pour chaque nombre de véhicules (front de Pareto), sous forme de tronçons."""
-        if not origin or not target or set(target) & set(origin):
+        o = origin if isinstance(origin, Place) else Place("", {s: 0 for s in origin})
+        d = target if isinstance(target, Place) else Place("", {s: 0 for s in target})
+        if not o.stops or not d.stops or (d.point is None and o.point is None and set(d.stops) & set(o.stops)):
             return []
         n = len(self.stop_ids)
-        # Marche finale possible depuis les arrêts proches de l'arrivée.
         target_w = np.full(n, -1, np.int32)
         target_dest = np.full(n, -1, np.int32)
-        for s in target:
-            target_w[s], target_dest[s] = 0, s
-        for s in target:
-            for nb, w in self.neighbors(s):
-                if target_w[nb] < 0 or w < target_w[nb]:
-                    target_w[nb], target_dest[nb] = w, s
+        if d.point is not None:                 # arrivée à une adresse : marche finale depuis les arrêts proches
+            for s, w in d.stops.items():
+                target_w[s], target_dest[s] = w, -2
+        else:                                   # arrivée à une station : marche possible depuis les arrêts voisins
+            for s in d.stops:
+                target_w[s], target_dest[s] = 0, s
+            for s in d.stops:
+                for nb, w in self.neighbors(s):
+                    if target_w[nb] < 0 or w < target_w[nb]:
+                        target_w[nb], target_dest[nb] = w, s
         codes = [self.route_codes[r] for r in (banned_routes or ()) if r in self.route_codes]
         banned = np.isin(self.trip_route_code, np.array(codes, np.int32))
         start = int(np.searchsorted(self.c_dep, t0, side="left"))
         stop_at = int(np.searchsorted(self.c_dep, t0 + WINDOW_S, side="right"))
         best_t, best_s, arr_t, arr_b, arr_g, lab_kind, lab_from, lab_w = _scan(
             self.c_dep, self.c_arr, self.c_from, self.c_to, self.c_trip, start, stop_at, t0,
-            np.array(origin, np.int32), target_w, self.foot_ptr, self.foot_idx, self.foot_w,
+            np.array(list(o.stops), np.int32), np.array(list(o.stops.values()), np.int32), target_w, self.foot_ptr, self.foot_idx, self.foot_w,
             len(self.trip_ids), banned, MAX_VEHICLES, CHANGE_S, WALK_EXTRA_S, SLACK_S, WINDOW_S)
         journeys, best_so_far = [], INF
         for kk in range(1, MAX_VEHICLES + 1):
             if best_s[kk] >= 0 and best_t[kk] < best_so_far:  # front de Pareto
                 best_so_far = int(best_t[kk])
                 journeys.append(self._legs(kk, int(best_s[kk]), arr_t, arr_b, arr_g, lab_kind, lab_from, lab_w,
-                                           int(target_w[best_s[kk]]), int(target_dest[best_s[kk]])))
+                                           int(target_w[best_s[kk]]), int(target_dest[best_s[kk]]), o, d))
         return journeys
 
     def _point(self, s: int, t: int) -> dict:
@@ -294,7 +347,16 @@ class Network:
                 "destination": self.stop_names[b], "walk_s": w, "departure_s": t, "arrival_s": t + w,
                 "stops": [self._point(a, t), self._point(b, t + w)]}
 
-    def _legs(self, kk, last, arr_t, arr_b, arr_g, lab_kind, lab_from, lab_w, final_w, final_dest) -> list[dict]:
+    def _access(self, place: Place, s: int, w: int, t: int, inbound: bool) -> dict:
+        """Tronçon entre un point (adresse, position) et un arrêt, à pied ou à vélo."""
+        pt = {"stop_id": None, "name": place.name, "lat": place.point[0], "lon": place.point[1]}
+        a, b = (self._point(s, t), {**pt, "arrival_s": t + w, "departure_s": t + w}) if inbound else \
+               ({**pt, "arrival_s": t, "departure_s": t}, self._point(s, t + w))
+        return {"mode": place.mode, "line_ref": None, "short_name": None, "color": None,
+                "destination": b["name"], "walk_s": w, "departure_s": t, "arrival_s": t + w, "stops": [a, b]}
+
+    def _legs(self, kk, last, arr_t, arr_b, arr_g, lab_kind, lab_from, lab_w, final_w, final_dest,
+              origin: Place | None = None, dest: Place | None = None) -> list[dict]:
         legs: list[dict] = []
         k, s = kk, last
         while k > 0:
@@ -313,7 +375,12 @@ class Network:
                 s = u
             k -= 1
         legs.reverse()
-        if final_w:
+        if origin is not None and origin.point is not None and s in origin.stops:
+            w = origin.stops[s]
+            legs.insert(0, self._access(origin, s, w, legs[0]["departure_s"] - w, inbound=False))
+        if final_dest == -2 and dest is not None and dest.point is not None:
+            legs.append(self._access(dest, last, final_w, legs[-1]["arrival_s"], inbound=True))
+        elif final_w:
             legs.append(self._walk(last, final_dest, final_w, legs[-1]["arrival_s"]))
         return legs
 
@@ -327,10 +394,46 @@ def _main_route(legs: list[dict]) -> str:
     return max(rides, key=lambda leg: leg["arrival_s"] - leg["departure_s"])["route_id"]
 
 
-def plan(net: Network, origin: str, destination: str, t0: int, limit: int = 5) -> list[list[dict]]:
+def _resolve(net: Network, p: str | Place) -> Place:
+    return p if isinstance(p, Place) else net.place(p)
+
+
+def plan(net: Network, origin: str | Place, destination: str | Place, t0: int, limit: int = 5,
+         arrive_by: bool = False) -> list[list[dict]]:
     """Options variées : le front de Pareto, puis des alternatives sans la ligne principale de chaque
-    option déjà trouvée, puis les départs suivants si cela ne suffit pas."""
-    o, d = net.station(origin), net.station(destination)
+    option déjà trouvée, puis les départs suivants si cela ne suffit pas.
+    arrive_by : t0 est l'heure d'arrivée au plus tard ; on part le plus tard possible."""
+    o, d = _resolve(net, origin), _resolve(net, destination)
+    if arrive_by:
+        return _plan_arrive_by(net, o, d, t0, limit)
+    return _options(net, o, d, t0, limit)
+
+
+def _earliest(net: Network, o: Place, d: Place, t0: int) -> int:
+    return min((legs[-1]["arrival_s"] for legs in net.search(o, d, t0)), default=INF)
+
+
+def _plan_arrive_by(net: Network, o: Place, d: Place, deadline: int, limit: int) -> list[list[dict]]:
+    lo, hi = max(0, deadline - WINDOW_S), deadline
+    if _earliest(net, o, d, lo) > deadline:
+        return []
+    while hi - lo > 60:                         # l'arrivée la plus tôt croît avec l'heure de départ
+        mid = (lo + hi) // 2
+        if _earliest(net, o, d, mid) <= deadline:
+            lo = mid
+        else:
+            hi = mid
+    found: dict[tuple, list[dict]] = {}
+    for t in (lo, lo - 15 * 60, lo - 30 * 60):
+        for legs in _options(net, o, d, max(0, t), limit):
+            if legs[-1]["arrival_s"] <= deadline:
+                found.setdefault(tuple(leg.get("trip_id") for leg in legs), legs)
+        if len(found) >= limit:
+            break
+    return sorted(found.values(), key=lambda x: (-x[0]["departure_s"], x[-1]["arrival_s"]))[:limit]
+
+
+def _options(net: Network, o: Place, d: Place, t0: int, limit: int) -> list[list[dict]]:
     found: dict[tuple, list[dict]] = {}
 
     def add(batch: list[list[dict]]) -> None:

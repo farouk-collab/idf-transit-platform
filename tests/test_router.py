@@ -55,3 +55,35 @@ def test_walking_transfer_between_nearby_stations():
 def test_departure_time_is_respected():
     assert rides(plan(NET, "A", "D", H + 350)[0]) == ["L4"]  # la course t1 de 8h05 est partie
     assert plan(NET, "A", "D", H + 3600) == []
+
+
+def test_from_an_address_walks_to_the_nearest_stop():
+    home = NET.point_place(48.8505, 2.2995, "12 rue X")          # ≈ 80 m de A
+    options = plan(NET, home, "D", H)
+    first = options[0]
+    assert rides(first) == ["walk", "L1", "L2"]
+    assert first[0]["stops"][0]["name"] == "12 rue X" and first[0]["stops"][1]["name"] == "A"
+    assert first[0]["arrival_s"] <= first[1]["departure_s"]
+
+
+def test_to_an_address_ends_with_a_walk():
+    options = plan(NET, "A", NET.point_place(48.8506, 2.3305, "Bureau"), H)
+    assert rides(options[0])[-1] == "walk" and options[0][-1]["stops"][-1]["name"] == "Bureau"
+
+
+def test_bike_access_reaches_stops_beyond_walking_range():
+    far = (48.85, 2.2725)                                         # ≈ 2 km à l'ouest de A
+    bike = NET.point_place(*far, "Maison", "bike")
+    assert NET.stop_ids.index("a") in bike.stops and NET.point_place(*far, "Maison").stops.keys() != bike.stops.keys()
+    options = plan(NET, bike, "D", H - 1200)
+    assert all(o[0]["mode"] == "bike" for o in options)
+    # le plus rapide : pédaler jusqu'à C (20 min) pour la ligne L2, plutôt que jusqu'à A pour L4
+    assert rides(options[0]) == ["walk", "L2"] and options[0][0]["stops"][1]["name"] == "C"
+    assert options[1][0]["stops"][1]["name"] == "A" and 600 < options[1][0]["walk_s"] < 900
+
+
+def test_arrive_by_leaves_as_late_as_possible():
+    options = plan(NET, "A", "D", H + 1600, arrive_by=True)
+    assert options and all(o[-1]["arrival_s"] <= H + 1600 for o in options)
+    assert rides(options[0]) == ["L1", "L2"]
+    assert plan(NET, "A", "D", H + 1400, arrive_by=True) == []   # rien n'arrive avant 8h23

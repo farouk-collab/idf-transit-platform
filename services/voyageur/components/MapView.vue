@@ -68,7 +68,7 @@ function draw() {
   const card = cssVar("--card");
   const outline = cssVar("--text");
   const legs: { color: string; walk?: boolean; pts: { name: string; lat: number; lon: number }[] }[] = journey
-    ? journey.map((l) => ({ color: l.mode === "walk" ? "#7c8aa5" : l.color ? `#${l.color}` : cssVar("--primary"), walk: l.mode === "walk", pts: l.stops }))
+    ? journey.map((l) => ({ color: l.mode === "walk" ? "#7c8aa5" : l.mode === "bike" ? "#16a34a" : l.color ? `#${l.color}` : cssVar("--primary"), walk: l.mode === "walk" || l.mode === "bike", pts: l.stops }))
     : focus
       ? props.network.filter((l) => l.line_ref === focus).map((l) => ({ color: l.color ? `#${l.color}` : cssVar("--primary"), pts: l.stops }))
       : [];

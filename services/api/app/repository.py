@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS api.users (
 """
 
 
+ACTIVE_MODES = ("walk", "bike")  # tronçons sans véhicule, déjà complets
+
+
 class Repository:
     def __init__(self, dsn: str):
         # check : une connexion coupée (redémarrage de la base…) est détectée avant usage, pas après un délai.
@@ -216,7 +219,7 @@ class Repository:
         """Complète les tronçons en transport (arrêts desservis, ligne, terminus) ; la marche est déjà complète."""
         for option in options:
             for leg in option["legs"]:
-                if leg.get("mode") == "walk":
+                if leg.get("mode") in ACTIVE_MODES:
                     continue
                 leg["stops"] = await self._fetch("""
                     SELECT st.stop_id, st.name, st.lat, st.lon, z.arrival_s, z.departure_s

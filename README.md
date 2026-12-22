@@ -56,7 +56,10 @@ back-office, API, job Flink.
     Connection Scan Algorithm** (numba, ≈ 0,1 s sur 2,8 millions de connexions) : métro, RER, train, tram et
     **bus**, **jusqu'à 3 correspondances**, correspondances **à pied entre stations proches** (Châtelet ↔
     Châtelet - Les Halles…), front de Pareto durée / correspondances puis alternatives sur d'autres lignes,
-    **heure de départ au choix** (aujourd'hui ou demain), frise des arrêts heure par heure, et **classés par
+    **heure de départ au choix** (aujourd'hui ou demain) ou **« arriver avant »** (départ le plus tardif,
+    par dichotomie), départ et arrivée à une **adresse** (Base Adresse Nationale, Géoplateforme IGN) ou à
+    **ma position** (géolocalisation), rejointes **à pied ou à vélo** (vélo + transports : arrêts jusqu'à
+    3,5 km, stationnement compris), frise des arrêts heure par heure, et **classés par
     fiabilité** au choix : chaque tronçon affiche la ponctualité historique de la ligne à cette heure (dbt)
     et son état en direct (Flink), avec l'arrivée probable ; le même trajet **à pied, à vélo et en voiture**
     (routeur OSRM d'OpenStreetMap, marge de trafic et CO₂ pour la voiture) ; prochains départs par station
@@ -235,7 +238,7 @@ Kafka UI : http://localhost:8090 · TimescaleDB : `localhost:5434` · MongoDB : 
 ## Tests
 
 ```bash
-ruff check . && pytest -q                       # 43 tests Python (simulateur, PRIM, Dagster, ML, API, back-office)
+ruff check . && pytest -q                       # 61 tests Python (simulateur, PRIM, Dagster, ML, API, itinéraires, back-office)
 (cd services/alerts && npm ci && npx vitest run)     # 13 tests : règles d'alerte, OAuth2, anti-rebond
 (cd services/console && npm ci && npx vitest run)    # 2 tests
 (cd services/voyageur && npm ci && npx vitest run)   # 3 tests

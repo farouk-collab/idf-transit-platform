@@ -15,18 +15,26 @@ export interface LegReliability {
   samples: number; live_state: string | null; live_reason: string | null; open_disruptions: number; disruption_categories: string[];
 }
 export interface JourneyLeg {
-  line_ref: string | null; short_name: string | null; mode: Line["mode"] | "walk" | null; color: string | null;
+  line_ref: string | null; short_name: string | null; mode: Line["mode"] | "walk" | "bike" | null; color: string | null;
   destination: string | null; departure_s: number; arrival_s: number; stops: JourneyStop[]; reliability?: LegReliability;
   walk_s?: number;
 }
 export interface Journey {
-  legs: JourneyLeg[]; departure_s: number; arrival_s: number; duration_min: number; transfers: number; walk_min?: number;
+  legs: JourneyLeg[]; departure_s: number; arrival_s: number; duration_min: number; transfers: number; walk_min?: number; bike_min?: number;
   reliability?: { score: number | null; covered_legs: number; expected_delay_s: number; live_score: number | null; disrupted_now: boolean };
 }
 export interface OtherMode {
   mode: "foot" | "bike" | "car"; label: string; duration_min: number; distance_km: number; co2_g: number;
   geometry: [number, number][]; source: "osrm" | "estimation"; note: string | null;
 }
+
+/** Départ ou arrivée : une station (nom seul) ou un point (adresse, position) avec ses coordonnées. */
+export interface Endpoint { name: string; lat?: number; lon?: number }
+export interface Address { label: string; lat: number; lon: number; type?: string }
+export interface When { day: "today" | "tomorrow"; at: string; arrive?: boolean }
+
+const endpointQuery = (key: "from" | "to", e: Endpoint) =>
+  `${key}=${encodeURIComponent(e.name)}` + (e.lat !== undefined && e.lon !== undefined ? `&${key}_lat=${e.lat}&${key}_lon=${e.lon}` : "");
 
 const lines = ref<Line[]>([]);
 const network = ref<NetworkLine[]>([]);
@@ -74,13 +82,16 @@ export function useNetwork() {
   const searchStops = (q: string) => get<Stop[]>(`/stops?q=${encodeURIComponent(q)}&limit=6`);
   const departures = (stopId: string) => get<Departure[]>(`/stops/${encodeURIComponent(stopId)}/departures?limit=14`);
 
-  /** when : départ maintenant, ou aujourd'hui / demain à une heure donnée (HH:MM). */
-  const journeys = (from: string, to: string, sort: "rapide" | "fiable" = "rapide",
-    when: { day: "today" | "tomorrow"; at: string } | null = null) =>
-    get<Journey[]>(`/journeys?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&sort=${sort}`
-      + (when ? `&day=${when.day}&at=${encodeURIComponent(when.at)}` : ""));
-  const otherModes = (from: string, to: string) =>
-    get<OtherMode[]>(`/journeys/other?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+  const geocode = (q: string) => get<Address[]>(`/geocode?q=${encodeURIComponent(q)}`);
 
-  return { lines, network, disruptions, live, load, searchStops, departures, journeys, otherModes };
+  /** when : partir maintenant, ou partir (arriver avec arrive) aujourd'hui / demain à une heure HH:MM.
+   *  access : rejoindre les transports à pied ou à vélo depuis une adresse ou une position. */
+  const journeys = (from: Endpoint, to: Endpoint, sort: "rapide" | "fiable" = "rapide",
+    when: When | null = null, access: "walk" | "bike" = "walk") =>
+    get<Journey[]>(`/journeys?${endpointQuery("from", from)}&${endpointQuery("to", to)}&sort=${sort}&access=${access}`
+      + (when ? `&day=${when.day}&at=${encodeURIComponent(when.at)}${when.arrive ? "&arrive_by=true" : ""}` : ""));
+  const otherModes = (from: Endpoint, to: Endpoint) =>
+    get<OtherMode[]>(`/journeys/other?${endpointQuery("from", from)}&${endpointQuery("to", to)}`);
+
+  return { lines, network, disruptions, live, load, searchStops, departures, geocode, journeys, otherModes };
 }

@@ -162,20 +162,63 @@ async def departures(stop_id: str, limit: int = Query(10, le=50), r: Repository 
 
 
 # --- Perturbations -----------------------------------------------------------------------------------
+GEOCODER = "https://data.geopf.fr/geocodage/search"   # Géoplateforme IGN (Base Adresse Nationale)
+ACTIVE = ("walk", "bike")                             # tronçons sans véhicule
+
+
+@app.get("/geocode", tags=["réseau"])
+async def geocode(q: str = Query(..., min_length=3, max_length=200), c: Cache = Depends(cache)):
+    """Adresses d'Île-de-France correspondant au texte (Base Adresse Nationale, via la Géoplateforme IGN)."""
+    async def compute():
+        async with httpx.AsyncClient(headers={"User-Agent": "idf-transit-platform/1.0 (demo project)"}) as client:
+            res = await client.get(GEOCODER, params={"q": q, "limit": 8, "lat": 48.8566, "lon": 2.3522}, timeout=8)
+            res.raise_for_status()
+        out = []
+        for f in res.json().get("features", []):
+            props, (lon, lat) = f["properties"], f["geometry"]["coordinates"]
+            if str(props.get("postcode", "")).startswith(("75", "77", "78", "91", "92", "93", "94", "95")):
+                out.append({"label": props["label"], "lat": lat, "lon": lon, "type": props.get("type")})
+        return out[:5]
+    try:
+        return await c.get_or_set(Cache.key("geo", {"q": q.strip().lower()}), compute, ttl_s=86400)
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail="service d'adresses indisponible") from e
+
+
+def _coord(lat: float | None, lon: float | None) -> tuple[float, float] | None:
+    if lat is None or lon is None:
+        return None
+    if not (48.0 <= lat <= 49.3 and 1.4 <= lon <= 3.6):
+        raise HTTPException(status_code=422, detail="point hors d'Île-de-France")
+    return (lat, lon)
+
+
 @app.get("/journeys", tags=["réseau"])
 async def journeys(request: Request,
-                   origin: str = Query(..., min_length=2, alias="from"), destination: str = Query(..., min_length=2, alias="to"),
+                   origin: str = Query("", alias="from", description="station de départ, ou libellé du point"),
+                   destination: str = Query("", alias="to", description="station d'arrivée, ou libellé du point"),
+                   from_lat: float | None = None, from_lon: float | None = None,
+                   to_lat: float | None = None, to_lon: float | None = None,
+                   access: Literal["walk", "bike"] = "walk",
                    sort: Literal["rapide", "fiable"] = "rapide",
-                   at: str | None = Query(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$", description="heure de départ HH:MM"),
+                   at: str | None = Query(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$", description="heure HH:MM"),
                    day: Literal["today", "tomorrow"] = "today",
+                   arrive_by: bool = Query(False, description="`at` est l'heure d'arrivée au plus tard"),
                    r: Repository = Depends(repo), c: Cache = Depends(cache)):
-    """Itinéraires entre deux stations (noms exacts, voir /stops) sur les horaires GTFS : métro, RER, train,
-    tram et bus, jusqu'à 3 correspondances, y compris à pied entre stations proches (Connection Scan
-    Algorithm en mémoire). `at` et `day` fixent l'heure de départ (par défaut : maintenant).
+    """Itinéraires sur les horaires GTFS : métro, RER, train, tram et bus, jusqu'à 3 correspondances, y
+    compris à pied entre stations proches (Connection Scan Algorithm en mémoire).
+    Départ et arrivée : une station (nom exact, voir /stops) ou un point (`from_lat`/`from_lon`, adresse
+    ou position, voir /geocode) rejoint à pied, ou à vélo au départ avec `access=bike`.
+    `at` et `day` fixent l'heure de départ, ou d'arrivée au plus tard avec `arrive_by` (défaut : partir maintenant).
     Chaque tronçon porte sa fiabilité historique à cette heure (dbt) et l'état en direct de sa ligne
     (Flink) ; `sort=fiable` classe par fiabilité actuelle plutôt que par heure d'arrivée."""
-    if origin.strip().lower() == destination.strip().lower():
+    a, b = _coord(from_lat, from_lon), _coord(to_lat, to_lon)
+    if (a is None and len(origin.strip()) < 2) or (b is None and len(destination.strip()) < 2):
+        raise HTTPException(status_code=422, detail="départ et arrivée requis (station ou coordonnées)")
+    if a is None and b is None and origin.strip().lower() == destination.strip().lower():
         raise HTTPException(status_code=422, detail="départ et arrivée identiques")
+    if arrive_by and not at:
+        raise HTTPException(status_code=422, detail="`arrive_by` demande une heure `at`")
     now = datetime.now(PARIS)
     service_day = now.date() + timedelta(days=1 if day == "tomorrow" else 0)
     if at:
@@ -187,43 +230,52 @@ async def journeys(request: Request,
     async def compute():
         planner: Planner | None = getattr(request.app.state, "planner", None)
         net = await planner.network(service_day) if planner else None
-        if net is None:  # réseau en mémoire indisponible : ancien calcul SQL (aujourd'hui, maintenant)
+        if net is None:  # réseau en mémoire indisponible : ancien calcul SQL (stations, maintenant)
+            if a or b or arrive_by:
+                raise HTTPException(status_code=503, detail="calcul d'itinéraires en cours de préparation")
             return await r.journeys(origin, destination, limit=5)
-        found = await asyncio.to_thread(plan, net, origin, destination, t0)
+        o = net.point_place(*a, origin.strip() or "Départ", access) if a else origin
+        d = net.point_place(*b, destination.strip() or "Arrivée", "walk") if b else destination
+        found = await asyncio.to_thread(plan, net, o, d, t0, 5, arrive_by)
         options = [{"legs": legs} for legs in found]
         for option in options:
             for leg in option["legs"]:
-                if leg.get("mode") != "walk":
+                if leg.get("mode") not in ACTIVE:
                     leg["service_date"] = service_day
         return await r.expand_legs(options)
 
-    options = await c.get_or_set(Cache.key("journeys", {"o": origin, "d": destination, "t": t0, "day": str(service_day)}),
-                                 compute, ttl_s=60)
+    key = {"o": origin, "d": destination, "a": a, "b": b, "m": access, "t": t0, "day": str(service_day), "ab": arrive_by}
+    options = await c.get_or_set(Cache.key("journeys", key), compute, ttl_s=60)
     refs = [leg["line_ref"] for o in options for leg in o["legs"] if leg.get("line_ref")]
-    hour = (options[0]["legs"][0]["departure_s"] // 3600) % 24 if options else 0
+    rides = [leg for o in options[:1] for leg in o["legs"] if leg.get("mode") not in ACTIVE]
+    hour = (rides[0]["departure_s"] // 3600) % 24 if rides else 0
     rel = await r.reliability(refs, hour) if refs else {}
     for option in options:
         legs = option["legs"]
         for leg in legs:
-            if leg.get("mode") != "walk":
+            if leg.get("mode") not in ACTIVE:
                 leg["reliability"] = leg_reliability(rel.get(leg.get("line_ref")))
         option["departure_s"] = legs[0]["departure_s"]
         option["arrival_s"] = legs[-1]["arrival_s"]
         option["duration_min"] = round((option["arrival_s"] - option["departure_s"]) / 60)
-        option["transfers"] = max(0, sum(1 for leg in legs if leg.get("mode") != "walk") - 1)
-        option["walk_min"] = round(sum(leg.get("walk_s", 0) for leg in legs) / 60)
-        option["reliability"] = option_reliability(legs)
+        option["transfers"] = max(0, sum(1 for leg in legs if leg.get("mode") not in ACTIVE) - 1)
+        option["walk_min"] = round(sum(leg.get("walk_s", 0) for leg in legs if leg.get("mode") == "walk") / 60)
+        option["bike_min"] = round(sum(leg.get("walk_s", 0) for leg in legs if leg.get("mode") == "bike") / 60)
+        option["reliability"] = option_reliability([leg for leg in legs if leg.get("mode") != "bike"])
     if sort == "fiable":
         options.sort(key=lambda o: (-(o["reliability"]["live_score"] or 0), o["arrival_s"]))
     return options
 
 
 @app.get("/journeys/other", tags=["réseau"])
-async def journeys_other(origin: str = Query(..., min_length=2, alias="from"),
-                         destination: str = Query(..., min_length=2, alias="to"),
+async def journeys_other(origin: str = Query("", alias="from"), destination: str = Query("", alias="to"),
+                         from_lat: float | None = None, from_lon: float | None = None,
+                         to_lat: float | None = None, to_lon: float | None = None,
                          r: Repository = Depends(repo), c: Cache = Depends(cache)):
-    """Le même trajet à pied, à vélo et en voiture (routeur OSRM d'OpenStreetMap ; estimation sinon)."""
-    a, b = await r.station_point(origin), await r.station_point(destination)
+    """Le même trajet à pied, à vélo et en voiture (routeur OSRM d'OpenStreetMap ; estimation sinon).
+    Départ et arrivée : une station, ou un point donné par ses coordonnées."""
+    a = _coord(from_lat, from_lon) or (await r.station_point(origin) if len(origin.strip()) >= 2 else None)
+    b = _coord(to_lat, to_lon) or (await r.station_point(destination) if len(destination.strip()) >= 2 else None)
     if not a or not b:
         raise HTTPException(status_code=404, detail="station inconnue")
     hour = datetime.now(PARIS).hour
@@ -231,7 +283,7 @@ async def journeys_other(origin: str = Query(..., min_length=2, alias="from"),
     async def compute():
         async with httpx.AsyncClient(headers={"User-Agent": "idf-transit-platform/1.0 (demo project)"}) as client:
             return [await modes.route(client, m, a, b, hour) for m in ("foot", "bike", "car")]
-    return await c.get_or_set(Cache.key("other", {"o": origin, "d": destination, "h": hour}), compute, ttl_s=3600)
+    return await c.get_or_set(Cache.key("other", {"a": a, "b": b, "h": hour}), compute, ttl_s=3600)
 
 
 @app.get("/disruptions", tags=["perturbations"])

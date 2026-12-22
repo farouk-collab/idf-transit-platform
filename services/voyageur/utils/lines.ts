@@ -111,7 +111,7 @@ export function clock(seconds: number): string {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
-export interface FavoriteTrip { from: string; to: string }
+export interface FavoriteTrip { from: string; to: string; fromPt?: { lat: number; lon: number }; toPt?: { lat: number; lon: number } }
 
 /** Ajoute ou retire un trajet favori (sans doublon, 8 au plus, le plus récent en tête). */
 export function toggleFavorite(list: FavoriteTrip[], trip: FavoriteTrip): FavoriteTrip[] {

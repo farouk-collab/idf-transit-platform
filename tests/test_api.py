@@ -198,3 +198,9 @@ def test_journeys_departure_time_is_validated(client):
     assert client.get("/journeys", params={"from": "Gare de Lyon", "to": "Saint-Lazare", "at": "25:00"}).status_code == 422
     ok = client.get("/journeys", params={"from": "Gare de Lyon", "to": "Saint-Lazare", "at": "08:30", "day": "tomorrow"})
     assert ok.status_code == 200 and ok.json()[0]["transfers"] == 0
+
+
+def test_journeys_validates_points_and_arrive_by(client):
+    assert client.get("/journeys", params={"from": "Nation"}).status_code == 422             # arrivée manquante
+    assert client.get("/journeys", params={"from_lat": 45.76, "from_lon": 4.83, "to": "Nation"}).status_code == 422  # Lyon
+    assert client.get("/journeys", params={"from": "A", "to": "B", "arrive_by": True}).status_code == 422  # heure manquante

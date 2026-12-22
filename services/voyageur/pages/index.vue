@@ -3,13 +3,14 @@ import {
   CATEGORIES, MODE_LABEL, STATE_LABEL, STATE_RANK, clock, formatWait, groupByMode, lineLabel, minutesUntil,
   parisSeconds, reliabilityTone, timeAgo, toggleFavorite, type FavoriteTrip, type Line, type LineState,
 } from "~/utils/lines";
-import type { Departure, Journey, OtherMode, Stop } from "~/composables/useNetwork";
+import type { Departure, Endpoint, Journey, OtherMode, Stop, When } from "~/composables/useNetwork";
 
 type Tab = "itineraire" | "departs" | "trafic" | "favoris";
-type Place = Stop & { ids: string[] };
+/** Une station, ou un point : adresse (Base Adresse Nationale) ou position du téléphone. */
+type Place = Stop & { ids: string[]; kind?: "stop" | "address" | "here" };
 
 const { token, user, alerts, connected, restore, loginGithub, loginDev, logout, getSubscription, saveSubscription, start } = useAlerts();
-const { lines, network, disruptions, live, load, searchStops, departures, journeys, otherModes } = useNetwork();
+const { lines, network, disruptions, live, load, searchStops, departures, geocode, journeys, otherModes } = useNetwork();
 
 const tab = ref<Tab>("itineraire");
 const mapMode = ref<"trajet" | "reseau">("trajet");
@@ -33,42 +34,75 @@ watch(theme, (t) => {
 async function findPlaces(q: string): Promise<Place[]> {
   // L'API renvoie une ligne par station, avec tous ses quais (un identifiant par ligne et par sens).
   const found = await searchStops(q.trim()).catch(() => []);
-  return found.map((s) => ({ ...s, ids: s.stop_ids ?? [s.stop_id] }));
+  return found.map((s) => ({ ...s, ids: s.stop_ids ?? [s.stop_id], kind: "stop" as const }));
+}
+/** Stations d'abord, puis les adresses qui correspondent. */
+async function findPlacesAndAddresses(q: string): Promise<Place[]> {
+  const [stations, addresses] = await Promise.all([
+    findPlaces(q),
+    q.trim().length >= 4 ? geocode(q.trim()).catch(() => []) : Promise.resolve([]),
+  ]);
+  return [...stations.slice(0, 4), ...addresses.slice(0, 3).map((a) => ({
+    stop_id: `adr:${a.label}`, name: a.label, lat: a.lat, lon: a.lon, ids: [], kind: "address" as const,
+  }))];
 }
 async function placeNamed(name: string): Promise<Place | null> {
   return (await findPlaces(name)).find((p) => p.name === name) ?? null;
 }
-function useAutocomplete() {
+function useAutocomplete(withAddresses = false) {
   const text = ref("");
   const place = ref<Place | null>(null);
   const results = ref<Place[]>([]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   watch(text, (q) => {
     clearTimeout(timer);
-    if (q.trim().length < 2 || q === place.value?.name) { results.value = []; return; }
-    timer = setTimeout(async () => { results.value = await findPlaces(q); }, 250);
+    if (q === place.value?.name) { results.value = []; return; }
+    if (place.value && place.value.kind !== "stop") place.value = null;   // adresse modifiée : à rechoisir
+    if (q.trim().length < 2) { results.value = []; return; }
+    timer = setTimeout(async () => { results.value = await (withAddresses ? findPlacesAndAddresses(q) : findPlaces(q)); }, 250);
   });
   function choose(p: Place) { place.value = p; text.value = p.name; results.value = []; }
-  return { text, place, results, choose };
+  /** Ce que l'API attend : le nom d'une station, ou un point avec ses coordonnées. */
+  const endpoint = (): Endpoint => (place.value && place.value.kind !== "stop" && place.value.name === text.value
+    ? { name: place.value.name, lat: place.value.lat, lon: place.value.lon } : { name: text.value.trim() });
+  const isPoint = computed(() => !!place.value && place.value.kind !== "stop" && place.value.name === text.value);
+  return { text, place, results, choose, endpoint, isPoint };
 }
 
 // --- Itinéraire ------------------------------------------------------------------------------------
-const from = useAutocomplete();
-const to = useAutocomplete();
+const from = useAutocomplete(true);
+const to = useAutocomplete(true);
 const options = ref<Journey[]>([]);
 const chosen = ref(0);
 const sortBy = ref<"rapide" | "fiable">("rapide");
 const others = ref<OtherMode[]>([]);
 const otherShown = ref<OtherMode | null>(null);
 const searching = ref(false);
-// Heure de départ : maintenant, ou aujourd'hui / demain à l'heure choisie.
-const whenMode = ref<"now" | "today" | "tomorrow">("now");
+// Heure : partir maintenant, partir à une heure, ou arriver avant une heure (aujourd'hui ou demain).
+const whenMode = ref<"now" | "today" | "tomorrow" | "arrive-today" | "arrive-tomorrow">("now");
 const whenAt = ref("08:30");
-const when = () => (whenMode.value === "now" ? null : { day: whenMode.value, at: whenAt.value });
+const when = (): When | null => {
+  if (whenMode.value === "now") return null;
+  const arrive = whenMode.value.startsWith("arrive-");
+  return { day: whenMode.value.replace("arrive-", "") as When["day"], at: whenAt.value, arrive };
+};
+// Depuis une adresse ou une position : rejoindre les transports à pied ou à vélo.
+const access = ref<"walk" | "bike">("walk");
+const locating = ref(false);
+function locateMe() {
+  if (!("geolocation" in navigator)) { error.value = "Ce navigateur ne donne pas la position."; return; }
+  locating.value = true; error.value = "";
+  navigator.geolocation.getCurrentPosition((pos) => {
+    locating.value = false;
+    from.choose({ stop_id: "here", name: "Ma position", lat: pos.coords.latitude, lon: pos.coords.longitude, ids: [], kind: "here" });
+  }, () => { locating.value = false; error.value = "Position indisponible : autorise la localisation ou tape une adresse."; },
+  { enableHighAccuracy: true, timeout: 10000 });
+}
 const showResult = ref(false);
 const journey = computed(() => options.value[chosen.value] ?? null);
 const favorites = ref<FavoriteTrip[]>([]);
 const isFavorite = computed(() => favorites.value.some((f) => f.from === from.text.value && f.to === to.text.value));
+const ACTIVE = (m: string | null) => m === "walk" || m === "bike";
 
 function swap() {
   const [p, t] = [from.place.value, from.text.value];
@@ -81,18 +115,22 @@ async function searchJourney() {
   if (from.text.value.trim().length < 2 || to.text.value.trim().length < 2) return;
   searching.value = true; error.value = "";
   try {
-    const [o, f] = [from.text.value.trim(), to.text.value.trim()];
-    options.value = await journeys(o, f, sortBy.value, when());
+    const [o, f] = [from.endpoint(), to.endpoint()];
+    options.value = await journeys(o, f, sortBy.value, when(), from.isPoint.value ? access.value : "walk");
     chosen.value = 0; otherShown.value = null; others.value = [];
     otherModes(o, f).then((x) => { others.value = x; }).catch(() => { others.value = []; });
     showResult.value = true;
     mapMode.value = "trajet";
-    if (!options.value.length) error.value = "Aucun trajet trouvé dans les trois heures suivant le départ.";
+    if (!options.value.length) {
+      error.value = when()?.arrive ? "Aucun trajet n'arrive à temps : essaie une heure plus tardive."
+        : "Aucun trajet trouvé dans les trois heures suivant le départ.";
+    }
   } catch (e) { error.value = String(e); } finally { searching.value = false; }
 }
 
 function toggleFav() {
-  favorites.value = toggleFavorite(favorites.value, { from: from.text.value, to: to.text.value });
+  const pt = (e: Endpoint) => (e.lat !== undefined && e.lon !== undefined ? { lat: e.lat, lon: e.lon } : undefined);
+  favorites.value = toggleFavorite(favorites.value, { from: from.text.value, to: to.text.value, fromPt: pt(from.endpoint()), toPt: pt(to.endpoint()) });
   localStorage.setItem("neomeo-favorites", JSON.stringify(favorites.value));
   flash(isFavorite.value ? "Trajet ajouté aux favoris" : "Trajet retiré des favoris");
 }
@@ -102,27 +140,30 @@ function removeFav(f: FavoriteTrip) {
 }
 async function openFav(f: FavoriteTrip) {
   tab.value = "itineraire";
-  from.text.value = f.from; from.place.value = null;
-  to.text.value = f.to; to.place.value = null;
+  const asPlace = (name: string, p?: { lat: number; lon: number }): Place | null =>
+    (p ? { stop_id: `adr:${name}`, name, lat: p.lat, lon: p.lon, ids: [], kind: "address" } : null);
+  from.place.value = asPlace(f.from, f.fromPt); from.text.value = f.from;
+  to.place.value = asPlace(f.to, f.toPt); to.text.value = f.to;
   await nextTick();
   from.results.value = []; to.results.value = [];
   await searchJourney();
 }
 async function resort(by: "rapide" | "fiable") {
   sortBy.value = by;
-  options.value = await journeys(from.text.value.trim(), to.text.value.trim(), by, when());
+  options.value = await journeys(from.endpoint(), to.endpoint(), by, when(), from.isPoint.value ? access.value : "walk");
   chosen.value = 0; otherShown.value = null;
 }
 const probableArrival = (j: Journey) => j.arrival_s + (j.reliability?.expected_delay_s ?? 0);
 const OTHER_ICON: Record<string, string> = { foot: "🚶", bike: "🚲", car: "🚗" };
+const activeLabel = (l: { mode: string | null; walk_s?: number }) => `${l.mode === "bike" ? "Vélo" : "Marche"} ${walkMin(l)} min`;
 const OTHER_COLOR: Record<string, string> = { foot: "#7c8aa5", bike: "#16a34a", car: "#ef6c00" };
 const legLabel = (j: Journey) => (j.transfers === 0 ? "Direct" : `${j.transfers} correspondance${j.transfers > 1 ? "s" : ""}`);
-const stopsCount = (j: Journey) => j.legs.reduce((n, l) => n + (l.mode === "walk" ? 0 : l.stops.length - 1), 0);
+const stopsCount = (j: Journey) => j.legs.reduce((n, l) => n + (ACTIVE(l.mode) ? 0 : l.stops.length - 1), 0);
 const walkMin = (l: { walk_s?: number }) => Math.max(1, Math.round((l.walk_s ?? 60) / 60));
 
 // Prochains départs à la station de départ (aperçu sur l'écran d'itinéraire).
 const originBoards = ref<Departure[]>([]);
-watch(() => from.place.value, async (p) => { originBoards.value = p ? await loadBoards(p) : []; });
+watch(() => from.place.value, async (p) => { originBoards.value = p?.kind === "stop" ? await loadBoards(p) : []; });
 
 // --- Départs --------------------------------------------------------------------------------------
 const station = useAutocomplete();
@@ -146,7 +187,7 @@ function boardsOf(list: Departure[], max: number) {
   return [...map.values()].slice(0, max);
 }
 function seeAllDepartures() {
-  if (from.place.value) station.choose(from.place.value);
+  if (from.place.value?.kind === "stop") station.choose(from.place.value);
   tab.value = "departs";
 }
 
@@ -285,16 +326,19 @@ const THEME_SWATCH: Record<string, [string, string]> = {
           <div class="trip" style="margin-top: 18px">
             <div class="field">
               <span class="ic"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="7" /></svg></span>
-              <label>Départ<input v-model="from.text.value" placeholder="Une station" autocomplete="off"></label>
+              <label>Départ<input v-model="from.text.value" placeholder="Une station ou une adresse" autocomplete="off"></label>
+              <button class="locate" :disabled="locating" title="Partir de ma position" aria-label="Partir de ma position" @click="locateMe">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3.5" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /><circle cx="12" cy="12" r="7.5" /></svg>
+              </button>
               <ul v-if="from.results.value.length" class="suggest">
-                <li v-for="p in from.results.value" :key="p.stop_id"><button @click="from.choose(p)">{{ p.name }}</button></li>
+                <li v-for="p in from.results.value" :key="p.stop_id"><button @click="from.choose(p)"><span class="kind">{{ p.kind === "address" ? "📍" : "🚉" }}</span>{{ p.name }}</button></li>
               </ul>
             </div>
             <div class="field">
               <span class="ic to"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" /><circle cx="12" cy="10" r="2.5" /></svg></span>
-              <label>Arrivée<input v-model="to.text.value" placeholder="Une station" autocomplete="off" @keyup.enter="searchJourney"></label>
+              <label>Arrivée<input v-model="to.text.value" placeholder="Une station ou une adresse" autocomplete="off" @keyup.enter="searchJourney"></label>
               <ul v-if="to.results.value.length" class="suggest">
-                <li v-for="p in to.results.value" :key="p.stop_id"><button @click="to.choose(p)">{{ p.name }}</button></li>
+                <li v-for="p in to.results.value" :key="p.stop_id"><button @click="to.choose(p)"><span class="kind">{{ p.kind === "address" ? "📍" : "🚉" }}</span>{{ p.name }}</button></li>
               </ul>
             </div>
             <button class="swap" aria-label="Inverser départ et arrivée" @click="swap">
@@ -304,13 +348,19 @@ const THEME_SWATCH: Record<string, [string, string]> = {
           <div class="opts">
             <label class="ghost when">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
-              <select v-model="whenMode" aria-label="Heure de départ">
+              <select v-model="whenMode" aria-label="Heure de départ ou d'arrivée">
                 <option value="now">Partir maintenant</option>
                 <option value="today">Partir aujourd'hui à</option>
                 <option value="tomorrow">Partir demain à</option>
+                <option value="arrive-today">Arriver aujourd'hui avant</option>
+                <option value="arrive-tomorrow">Arriver demain avant</option>
               </select>
             </label>
             <input v-if="whenMode !== 'now'" v-model="whenAt" class="ghost when-time" type="time" aria-label="Heure">
+          </div>
+          <div v-if="from.isPoint.value" class="segmented access" role="group" aria-label="Rejoindre les transports">
+            <button :class="{ on: access === 'walk' }" @click="access = 'walk'">🚶 À pied</button>
+            <button :class="{ on: access === 'bike' }" @click="access = 'bike'">🚲 Vélo + transports</button>
           </div>
           <button class="primary" :disabled="searching" @click="searchJourney">
             {{ searching ? "Recherche…" : "Rechercher" }}
@@ -357,7 +407,7 @@ const THEME_SWATCH: Record<string, [string, string]> = {
                 <span class="badges">
                   <template v-for="(l, k) in o.legs" :key="k">
                     <span v-if="k" aria-hidden="true">›</span>
-                    <span v-if="l.mode === 'walk'" class="walkchip" :title="'Marche ' + walkMin(l) + ' min'">🚶{{ walkMin(l) }}</span>
+                    <span v-if="ACTIVE(l.mode)" :class="['walkchip', l.mode === 'bike' && 'bike']" :title="activeLabel(l)">{{ l.mode === "bike" ? "🚲" : "🚶" }}{{ walkMin(l) }}</span>
                     <LineBadge v-else :mode="l.mode" :label="l.short_name" :color="l.color" :size="24" />
                   </template>
                   <small style="margin-left: auto">{{ legLabel(o) }}</small>
@@ -380,9 +430,9 @@ const THEME_SWATCH: Record<string, [string, string]> = {
               </div>
               <ul class="timeline">
                 <template v-for="(leg, k) in journey.legs" :key="k">
-                  <li v-if="leg.mode === 'walk'" class="walk">🚶 Marche {{ walkMin(leg) }} min jusqu'à {{ leg.destination }}</li>
+                  <li v-if="ACTIVE(leg.mode)" :class="['walk', leg.mode === 'bike' && 'bike']">{{ leg.mode === "bike" ? "🚲" : "🚶" }} {{ activeLabel(leg) }} jusqu'à {{ leg.destination }}<template v-if="k === 0"> · départ {{ clock(leg.departure_s) }}</template></li>
                   <li v-else-if="k && Math.round((leg.departure_s - journey.legs[k - 1].arrival_s) / 60) > 0" class="walk">Correspondance · {{ Math.round((leg.departure_s - journey.legs[k - 1].arrival_s) / 60) }} min d'attente</li>
-                  <template v-for="(s, j) in (leg.mode === 'walk' ? [] : leg.stops)" :key="s.stop_id + j">
+                  <template v-for="(s, j) in (ACTIVE(leg.mode) ? [] : leg.stops)" :key="s.stop_id + j">
                     <li :style="{ '--leg': leg.color ? '#' + leg.color : undefined }">
                       <span>{{ s.name }}</span><time>{{ clock(j === 0 ? s.departure_s : s.arrival_s) }}</time>
                     </li>
@@ -414,7 +464,7 @@ const THEME_SWATCH: Record<string, [string, string]> = {
                 </button>
               </div>
             </template>
-            <p class="note">Horaires théoriques du GTFS IDFM, jusqu'à 3 correspondances (à pied entre stations proches comprises) ; l'état des lignes est en direct.</p>
+            <p class="note">Horaires théoriques du GTFS IDFM, jusqu'à 3 correspondances (à pied entre stations proches comprises) ; l'état des lignes est en direct. Adresses : Base Adresse Nationale.</p>
           </template>
         </section>
 
@@ -568,7 +618,7 @@ const THEME_SWATCH: Record<string, [string, string]> = {
               </div>
             </div>
             <div v-else-if="mapJourney && journey" class="card">
-              <span style="display: flex; gap: 4px"><LineBadge v-for="(l, k) in journey.legs.filter((x) => x.mode !== 'walk')" :key="k" :mode="l.mode" :label="l.short_name" :color="l.color" :size="32" /></span>
+              <span style="display: flex; gap: 4px"><LineBadge v-for="(l, k) in journey.legs.filter((x) => !ACTIVE(x.mode))" :key="k" :mode="l.mode" :label="l.short_name" :color="l.color" :size="32" /></span>
               <div>
                 <strong>{{ journey.duration_min }} min · {{ legLabel(journey) }}</strong>
                 <small>{{ clock(journey.departure_s) }} → {{ clock(journey.arrival_s) }} · {{ reliabilityTone(journey.reliability?.score).label }}</small>
